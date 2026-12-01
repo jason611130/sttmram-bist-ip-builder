@@ -80,10 +80,38 @@
         <div id="selectedSequence" class="selected-sequence"><p class="empty-state">選擇候選後，這裡會顯示完整執行序列。</p></div>
         <div class="run-full"><div><strong>用 datasheet geometry 逐一注入並驗證</strong><small id="fullRunHint">搜尋時會自動計算；修改參數後可在此重新驗證。</small></div><button id="simulateBtn" class="accent" type="button" disabled>重新計算 Fault Coverage</button></div>
       </section>
+
+      <section class="simulation-animation sim-wide" aria-labelledby="animationTitle">
+        <div class="panel-heading animation-heading"><div><p class="step">06 / FAULT REPLAY</p><h2 id="animationTitle">Fault Simulation 動畫</h2><small>重播一個代表性 fault instance，完整 coverage 仍由 full-geometry simulation 計算。</small></div><div class="animation-selectors"><label>Fault<select id="animationFault" disabled></select></label><label>Variant<select id="animationVariant" disabled></select></label></div></div>
+        <div id="animationEmpty" class="animation-empty">執行分析並選擇候選演算法後，即可逐步查看每個 operation 如何激發與偵測 fault。</div>
+        <div id="animationStage" class="animation-stage" hidden>
+          <div class="animation-sequence-pane">
+            <div class="animation-now"><span id="animationElement">M0</span><strong id="animationOperation">等待開始</strong><small id="animationAddress">Representative instance</small></div>
+            <div id="animationSequence" class="animation-sequence" aria-label="March sequence timeline"></div>
+            <div class="animation-controls">
+              <button id="animationPrev" type="button">上一步</button>
+              <button id="animationPlay" class="accent" type="button">播放</button>
+              <button id="animationNext" type="button">下一步</button>
+              <label>速度<select id="animationSpeed"><option value="1200">0.5×</option><option value="700" selected>1×</option><option value="350">2×</option><option value="180">4×</option></select></label>
+            </div>
+          </div>
+          <div class="animation-cells" aria-live="polite">
+            <article id="animationAgrCard" class="memory-cell-card"><header><span>AGR</span><small id="animationAgrLocation">A0 / B0</small></header><strong id="animationAgrValue">0</strong><p id="animationAgrChange">等待 operation</p></article>
+            <div id="animationRelation" class="cell-relation"><span>同一 cell</span><i></i></div>
+            <article id="animationVtmCard" class="memory-cell-card"><header><span>VTM</span><small id="animationVtmLocation">A0 / B0</small></header><strong id="animationVtmValue">0</strong><p id="animationVtmChange">等待 observation</p></article>
+          </div>
+          <aside class="animation-descriptor">
+            <div class="descriptor-state"><small>DESCRIPTOR STATE</small><strong id="animationState" data-state="inactive">INACTIVE</strong><div><span id="animationProgressBar"></span></div></div>
+            <dl><div><dt>AGR</dt><dd id="animationAgrCondition">—</dd></div><div><dt>SPT</dt><dd id="animationSpt">—</dd></div><div><dt>VTM</dt><dd id="animationVtmCondition">—</dd></div><div><dt>RCV</dt><dd id="animationRcvCondition">—</dd></div></dl>
+            <p id="animationMessage">尚未開始。</p>
+            <div id="animationReadout" class="animation-readout" hidden><span>Expected <b id="animationExpected">—</b></span><span>Faulty <b id="animationFaulty">—</b></span></div>
+          </aside>
+        </div>
+      </section>
     </section>
   </main>
   <footer><span>STT-MRAM Fault Simulator</span><span>Descriptor-driven · browser-only · no localhost required</span></footer>
-  <script src="fault-engine.js?v=2.37.0"></script>
-  <script src="fault-simulator.js?v=2.37.0"></script>
+  <script src="fault-engine.js?v=2.38.0"></script>
+  <script src="fault-simulator.js?v=2.38.0"></script>
 </body>
 </html>

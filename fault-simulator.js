@@ -11,6 +11,7 @@ const fmt=n=>Number(n||0).toLocaleString();
 let analysisMode="search";
 const descriptorStorageKey="sttmram-ramses-descriptor-overrides-v1";
 let descriptorOverrides={},editingDescriptorId=null;
+let faultReplay={frames:[],index:0,timer:null,variant:null,roles:null};
 try{descriptorOverrides=JSON.parse(localStorage.getItem(descriptorStorageKey))||{}}catch{descriptorOverrides={}}
 const descriptorTemplates={
   SAF:`# SA0\nAGR := W1\nSPT := @\nVTM := R1\nRCV := W0\n\n# SA1\nAGR := W0\nSPT := @\nVTM := R0\nRCV := W1`,
@@ -50,7 +51,7 @@ function parseDescriptorSource(source){
 }
 function descriptorOverridesPayload(){return descriptorOverrides}
 function activeDescriptor(id){const base=descriptors.find(descriptor=>descriptor.id===id);return descriptorOverrides[id]?{...base,...descriptorOverrides[id]}:base}
-function invalidateResults(){synthesis=null;chosen=null;$("candidateList").innerHTML="";$("selectedSequence").innerHTML='<p class="empty-state">Descriptor 已變更，請重新執行分析。</p>';$("faultChartGrid").innerHTML='<p class="empty-state">Descriptor 已變更，請重新計算 coverage。</p>';$("simulateBtn").disabled=true;$("useBuilderBtn").disabled=true}
+function invalidateResults(){synthesis=null;chosen=null;$("candidateList").innerHTML="";$("selectedSequence").innerHTML='<p class="empty-state">Descriptor 已變更，請重新執行分析。</p>';$("faultChartGrid").innerHTML='<p class="empty-state">Descriptor 已變更，請重新計算 coverage。</p>';$("simulateBtn").disabled=true;$("useBuilderBtn").disabled=true;resetFaultReplay()}
 function openDescriptorEditor(id){editingDescriptorId=id;const descriptor=activeDescriptor(id);$("descriptorEditorTitle").textContent=`${id} · ${descriptor.name}`;$("descriptorSource").value=descriptorOverrides[id]?.sourceText||descriptorTemplates[id]||"";$("descriptorEditor").hidden=false;$("descriptorEditorStatus").textContent=descriptorOverrides[id]?"目前使用自訂 RAMSES descriptor":"目前使用內建 physical fault model；儲存後改用此 RAMSES descriptor";$("descriptorEditor").scrollIntoView({behavior:"smooth",block:"nearest"})}
 function saveDescriptorEditor(){try{const sourceText=$("descriptorSource").value.trim(),ramsesVariants=parseDescriptorSource(sourceText),base=descriptors.find(descriptor=>descriptor.id===editingDescriptorId);descriptorOverrides[editingDescriptorId]={name:base.name,description:base.description,category:base.category,supported:true,sourceText,ramsesVariants};localStorage.setItem(descriptorStorageKey,JSON.stringify(descriptorOverrides));$("descriptorEditorStatus").textContent=`已儲存 ${ramsesVariants.length} 個 variant；下次搜尋會使用新定義`;invalidateResults();renderPriority();updateAutoLimit()}catch(error){$("descriptorEditorStatus").textContent=error.message}}
 function resetDescriptorEditor(){if(!editingDescriptorId)return;delete descriptorOverrides[editingDescriptorId];localStorage.setItem(descriptorStorageKey,JSON.stringify(descriptorOverrides));$("descriptorSource").value=descriptorTemplates[editingDescriptorId]||"";$("descriptorEditorStatus").textContent="已還原內建 physical fault model";invalidateResults();renderPriority();updateAutoLimit()}
@@ -113,7 +114,7 @@ function renderCandidates(){
   $("candidateList").innerHTML=synthesis.candidates.map(c=>`<article class="candidate-card ${chosen&&chosen.rank===c.rank?"chosen":""}"><div class="candidate-score"><small>HYBRID PRIORITY SCORE</small><strong>${c.score.toFixed(1)}%</strong></div><div><h3>${esc(c.name)}</h3><p>${esc(sequenceText(c.elements))}</p><div class="coverage-chips">${Object.entries(c.coverages).map(([id,v])=>{const p=Number(c.descriptorProgress?.[id]);return `<span>${id} D ${v==null?"N/A":`${Number(v).toFixed(0)}%`} · P ${Number.isFinite(p)&&p>=0?`${(p/10).toFixed(0)}%`:"N/A"}</span>`}).join("")}</div></div><button data-rank="${c.rank}" type="button">${chosen&&chosen.rank===c.rank?"已選擇":"選擇"}</button></article>`).join("");
   $("candidateList").querySelectorAll("button").forEach(button=>button.onclick=()=>selectCandidateAndUpdate(Number(button.dataset.rank)));
 }
-function chooseCandidate(rank){chosen=synthesis.candidates.find(x=>x.rank===rank);renderCandidates();$("selectedSequence").innerHTML=`<div class="sequence-summary"><strong>${esc(chosen.name)}</strong><span>${chosen.usedN}N · detected score ${chosen.score.toFixed(1)}% ${chosen.estimatedCost==null?"":` · 成本 ${chosen.estimatedCost}／address`}</span></div><div class="sequence-elements">${groupedElements(chosen.elements).map((e,i)=>`<article><span>M${i}</span><strong>${e.direction==="down"?"⇓ down":"⇑ up"}</strong><code>${esc(e.operations.map(opText).join(", "))}</code></article>`).join("")}</div>`;$("simulateBtn").disabled=false;$("useBuilderBtn").disabled=false;const {depth,width}=validate();$("fullRunHint").textContent=`將在 ${depth} × ${width} memory 上依序注入。`}
+function chooseCandidate(rank){chosen=synthesis.candidates.find(x=>x.rank===rank);renderCandidates();$("selectedSequence").innerHTML=`<div class="sequence-summary"><strong>${esc(chosen.name)}</strong><span>${chosen.usedN}N · detected score ${chosen.score.toFixed(1)}% ${chosen.estimatedCost==null?"":` · 成本 ${chosen.estimatedCost}／address`}</span></div><div class="sequence-elements">${groupedElements(chosen.elements).map((e,i)=>`<article><span>M${i}</span><strong>${e.direction==="down"?"⇓ down":"⇑ up"}</strong><code>${esc(e.operations.map(opText).join(", "))}</code></article>`).join("")}</div>`;$("simulateBtn").disabled=false;$("useBuilderBtn").disabled=false;const {depth,width}=validate();$("fullRunHint").textContent=`將在 ${depth} × ${width} memory 上依序注入。`;prepareFaultReplay()}
 async function selectCandidateAndUpdate(rank){try{chooseCandidate(rank);setStatus(`${chosen.name} 已選定，正在更新 Fault Coverage…`,"busy");await simulate(true)}catch{}}
 function setBusy(busy,label){$("searchBtn").disabled=busy;$("simulateBtn").disabled=busy||!chosen;document.querySelectorAll(".candidate-card button").forEach(button=>button.disabled=busy);if(busy)setStatus(label,"busy")}
 function compareFullGeometry(a,b,faults){const map=result=>Object.fromEntries(result.models.map(model=>[model.id,model.coverage==null?-1:Number(model.coverage)])),am=map(a.result),bm=map(b.result);for(const fault of faults){const delta=(bm[fault]??-1)-(am[fault]??-1);if(delta)return delta}return Number(b.result.summary.weightedCoverage??-1)-Number(a.result.summary.weightedCoverage??-1)||a.candidate.usedN-b.candidate.usedN}
@@ -171,6 +172,147 @@ function renderFaultCards(result){
   const s=result.summary;$("coverageOverall").innerHTML=`<strong>${s.weightedCoverage==null?"—":`${s.weightedCoverage.toFixed(2)}%`}</strong><small>full-geometry instance coverage</small>`;$("coverageFoot").innerHTML=`<span>${result.memory.depth} × ${result.memory.dataWidth}</span><span>${fmt(s.detected)} / ${fmt(s.injected)} detected</span><span>${result.elapsedSeconds.toFixed(3)} s</span><span>${s.executableModels} executable · ${s.unsupportedModels} N/A</span>`;
 }
 async function simulate(auto=false){try{const c=validate();setBusy(true,`正在 ${c.depth} × ${c.width} geometry 注入 fault instances…`);const result=await callWorker("simulate",{memory:{depth:c.depth,dataWidth:c.width},algorithm:chosen.name,operationComplexity:`${chosen.usedN}N`,sequence:chosen.elements,faults:c.faults,couplingRelation:c.relation,maxInstances:c.limit,descriptorOverrides:descriptorOverridesPayload()});renderFaultCards(result);setStatus(`搜尋與完整模擬完成：${fmt(result.summary.detected)} / ${fmt(result.summary.injected)} instances detected`,"done");if(!auto)$("faultChartGrid").scrollIntoView({behavior:"smooth",block:"start"})}catch(error){setStatus(error.message,"error");if(auto)throw error}finally{setBusy(false,"")}}
+
+const replayBit=(pattern,bitIndex)=>{const value=String(pattern||"0");return value==="0"||value==="00"?0:value==="1"||value==="11"?1:value==="01"?(bitIndex&1):1-(bitIndex&1)};
+function replayConditionText(condition){
+  let value=String(condition.flag||"*").toUpperCase();
+  if(Number(condition.repeat||1)>1)value+=`x${condition.repeat}`;
+  if(condition.predecessor)value+="+PRE";
+  if(condition.timing==="next")value=`NEXT(${value})`;
+  if(condition.timing==="same")value=`SAME(${value})`;
+  return value;
+}
+function replayConditionsText(conditions){return (conditions||[]).map(replayConditionText).join(", ")||"—"}
+function replayConditionMatches(condition,kind,value,before,after,hasPredecessor){
+  const flag=String(condition.flag||"").toUpperCase();
+  if(condition.predecessor&&!hasPredecessor)return false;
+  if(flag==="R0"||flag==="R1")return kind==="r"&&before===Number(flag[1]);
+  if(flag==="W0"||flag==="W1")return (kind==="w"||kind==="ws")&&value===Number(flag[1]);
+  if(flag==="WS0"||flag==="WS1")return kind==="ws"&&value===Number(flag[2]);
+  if(flag==="UTR")return (kind==="w"||kind==="ws")&&before===0&&after===1;
+  if(flag==="DTR")return (kind==="w"||kind==="ws")&&before===1&&after===0;
+  if(flag==="NW0"||flag==="NW1"){const expected=Number(flag[2]);return (kind==="w"||kind==="ws")&&before===expected&&after===expected}
+  if(flag==="IDLE0"||flag==="IDLE1")return kind==="idle"&&before===Number(flag[4]);
+  return flag==="*";
+}
+function replaySetupReady(conditions,state){
+  return (conditions||[]).some(condition=>{
+    const flag=String(condition.flag||"").toUpperCase();
+    if(["R0","UTR","NW0","IDLE0"].includes(flag))return state===0;
+    if(["R1","DTR","NW1","IDLE1"].includes(flag))return state===1;
+    return true;
+  });
+}
+function replayVariantsFor(id){
+  if(descriptorOverrides[id]?.ramsesVariants)return descriptorOverrides[id].ramsesVariants;
+  const source=descriptorTemplates[id];
+  if(!source)return [];
+  try{return parseDescriptorSource(source)}catch{return []}
+}
+function replayRoleLayout(suspect){
+  if(suspect==="*")return {positions:{AGR:[0,0],VTM:[0,1]},agrRole:"AGR",relation:"同一 word 相鄰 bit"};
+  if(suspect==="#")return {positions:{AGR:[0,0],VTM:[1,0]},agrRole:"AGR",relation:"不同 address（alias）"};
+  return {positions:{VTM:[0,0]},agrRole:"VTM",relation:"AGR 與 VTM 是同一 cell"};
+}
+function replayStatus({detected,killed,pending,maxProgress,need,setup}){
+  if(detected)return {label:"DETECTED",key:"detected",percent:100};
+  if(killed)return {label:"KILLED",key:"killed",percent:0};
+  if(pending)return {label:"ACTIVATED",key:"activated",percent:85};
+  if(maxProgress>0&&maxProgress<need)return {label:`PROGRESS ${maxProgress}/${need}`,key:"progress",percent:Math.round(maxProgress/need*75)};
+  if(setup)return {label:"SETUP",key:"setup",percent:18};
+  return {label:"INACTIVE",key:"inactive",percent:0};
+}
+function buildFaultReplay(variant,elements){
+  const layout=replayRoleLayout(variant.suspect),positions=layout.positions,roles=Object.keys(positions),states={};
+  roles.forEach(role=>states[role]=0);
+  const addresses=[...new Set(roles.map(role=>positions[role][0]))].sort((a,b)=>a-b),at={};
+  roles.forEach(role=>(at[positions[role][0]]||(at[positions[role][0]]=[])).push(role));
+  const stateFor=role=>role==="AGR"&&layout.agrRole==="VTM"?states.VTM:states[role];
+  const locationFor=role=>{const actual=role==="AGR"&&layout.agrRole==="VTM"?positions.VTM:positions[role];return `A${actual[0]} / B${actual[1]}`};
+  const frames=[];let pending=false,detected=false,killed=false,maxProgress=0,vtmAccessStep=0,activatedAtVtmStep=-1;
+  const firstNeed=Math.max(...(variant.agr||[]).map(condition=>Number(condition.repeat||1)),1);
+  const initialStatus=replayStatus({detected:false,killed:false,pending:false,maxProgress:0,need:firstNeed,setup:replaySetupReady(variant.agr||[],stateFor("AGR"))});
+  frames.push({elementIndex:0,operationIndex:-1,operation:"準備",address:"Representative instance",agrValue:stateFor("AGR"),vtmValue:stateFor("VTM"),agrChange:"初始狀態",vtmChange:"初始狀態",activeRoles:[],relationTriggered:false,message:"從代表性 fault instance 的初始狀態開始。",status:initialStatus,expected:null,faulty:null});
+  outer:for(let ei=0;ei<elements.length;ei++){
+    const runs=new Map(),element=elements[ei],ordered=element.direction==="down"?[...addresses].reverse():addresses;
+    for(const address of ordered)for(let oi=0;oi<(element.operations||[]).length;oi++){
+      const operation=element.operations[oi],kind=operation.kind,pattern=String(operation.pattern||"0"),local=at[address]||[],before={...states},ctx={};
+      if(local.includes("VTM"))vtmAccessStep++;
+      for(const role of local){const value=replayBit(pattern,positions[role][1]),after=(kind==="w"||kind==="ws")?value:before[role];ctx[role]={before:before[role],value,after}}
+      let activatedNow=false,matchedAgr="",recoveredNow=false,detectedNow=false,matchedVtm="";
+      if(!pending&&local.includes(layout.agrRole))for(let ci=0;ci<(variant.agr||[]).length;ci++){
+        const condition=variant.agr[ci],c=ctx[layout.agrRole],matched=replayConditionMatches(condition,kind,c.value,c.before,c.after,oi>0),run=matched?(runs.get(ci)||0)+1:0,need=Math.max(1,Number(condition.repeat||1));
+        runs.set(ci,run);if(matched){matchedAgr=replayConditionText(condition);maxProgress=Math.max(maxProgress,Math.min(run,need))}if(matched&&run>=need){pending=true;activatedNow=true;activatedAtVtmStep=vtmAccessStep}
+      }
+      if(pending&&local.includes("VTM")){
+        const c=ctx.VTM,matches=conditions=>(conditions||[]).find(condition=>{const timing=condition.timing||"any",timingMatches=timing==="next"?vtmAccessStep>activatedAtVtmStep:timing==="same"?vtmAccessStep===activatedAtVtmStep:true;return timingMatches&&replayConditionMatches(condition,kind,c.value,c.before,c.after,oi>0)});
+        const rcvMatch=matches(variant.rcv);
+        if(rcvMatch){pending=false;killed=true;recoveredNow=true;matchedVtm=replayConditionText(rcvMatch)}
+        else{const vtmMatch=matches(variant.vtm);if(vtmMatch){detected=true;detectedNow=true;matchedVtm=replayConditionText(vtmMatch)}}
+      }
+      if(kind==="w"||kind==="ws")for(const role of local)states[role]=ctx[role].after;
+      const agrActual=layout.agrRole,agrTouched=local.includes(agrActual),vtmTouched=local.includes("VTM"),agrBefore=before[agrActual],agrAfter=states[agrActual],vtmBefore=before.VTM,vtmAfter=states.VTM;
+      const setup=replaySetupReady(variant.agr||[],stateFor("AGR")),status=replayStatus({detected,killed:recoveredNow,pending,maxProgress,need:firstNeed,setup});
+      let message=`執行 ${kind}${pattern}，目前沒有符合 AGR／VTM 條件。`;
+      if(matchedAgr&&!activatedNow)message=`${matchedAgr} 已累積，等待完成 ${firstNeed} 次連續條件。`;
+      if(activatedNow)message=`AGR 符合 ${matchedAgr}，fault 已激發，等待 VTM 觀察。`;
+      if(recoveredNow)message=`${matchedVtm} 符合 RCV，尚未讀出前 fault effect 已被覆蓋。`;
+      if(detectedNow)message=`VTM 符合 ${matchedVtm}，讀取結果與預期不同，fault detected。`;
+      const expected=detectedNow&&kind==="r"?replayBit(pattern,positions.VTM[1]):null;
+      frames.push({elementIndex:ei,operationIndex:oi,operation:`${kind}${pattern}`,address:`${element.direction==="down"?"down":"up"} · A${address}`,agrValue:stateFor("AGR"),vtmValue:stateFor("VTM"),agrChange:agrTouched?`${agrBefore} → ${agrAfter} · ${kind}${pattern}`:"此步未存取 AGR",vtmChange:vtmTouched?`${vtmBefore} → ${vtmAfter} · ${kind}${pattern}`:"此步未存取 VTM",activeRoles:[...(agrTouched?["AGR"]:[]),...(vtmTouched?["VTM"]:[])],relationTriggered:activatedNow,message,status,expected,faulty:expected==null?null:1-expected});
+      if(detectedNow)break outer;
+    }
+  }
+  if(!detected&&frames.length>1){const last=frames[frames.length-1];last.message=pending?"Sequence 已結束：fault 已激發，但沒有出現符合條件的 VTM observation。":"Sequence 已結束：這個代表 instance 沒有完成 activation 與 detection 條件。"}
+  return {frames,layout,positions,locationFor};
+}
+function stopFaultReplay(){if(faultReplay.timer){clearTimeout(faultReplay.timer);faultReplay.timer=null}if($("animationPlay"))$("animationPlay").textContent="播放"}
+function resetFaultReplay(){
+  stopFaultReplay();faultReplay={frames:[],index:0,timer:null,variant:null,roles:null};
+  if(!$("animationStage"))return;
+  $("animationStage").hidden=true;$("animationEmpty").hidden=false;$("animationFault").disabled=true;$("animationVariant").disabled=true;
+}
+function prepareFaultReplay(){
+  if(!chosen||!$("animationFault"))return resetFaultReplay();
+  stopFaultReplay();
+  const available=priority.filter(id=>selected.has(id)&&replayVariantsFor(id).length);
+  const previous=$("animationFault").value,preferred=available.includes(previous)?previous:available.includes("TF")?"TF":available[0];
+  $("animationFault").innerHTML=available.map(id=>`<option value="${esc(id)}">${esc(id)} · ${esc(activeDescriptor(id).name)}</option>`).join("");
+  $("animationFault").value=preferred||"";$("animationFault").disabled=!available.length;populateReplayVariants();
+}
+function populateReplayVariants(){
+  const id=$("animationFault").value,variants=replayVariantsFor(id),previous=$("animationVariant").value;
+  $("animationVariant").innerHTML=variants.map((variant,index)=>`<option value="${index}">${esc(variant.id)}</option>`).join("");
+  $("animationVariant").value=previous!==""&&variants[Number(previous)]?previous:"0";
+  $("animationVariant").disabled=!variants.length;buildSelectedReplay();
+}
+function buildSelectedReplay(){
+  if(!chosen)return resetFaultReplay();
+  stopFaultReplay();const variants=replayVariantsFor($("animationFault").value),variant=variants[Number($("animationVariant").value)||0];if(!variant)return resetFaultReplay();
+  const built=buildFaultReplay(variant,chosen.elements);faultReplay={...built,index:0,timer:null,variant};
+  $("animationEmpty").hidden=true;$("animationStage").hidden=false;
+  $("animationAgrCondition").textContent=replayConditionsText(variant.agr);$("animationSpt").textContent=variant.suspect;$("animationVtmCondition").textContent=replayConditionsText(variant.vtm);$("animationRcvCondition").textContent=replayConditionsText(variant.rcv);
+  $("animationRelation").querySelector("span").textContent=built.layout.relation;$("animationAgrLocation").textContent=built.locationFor("AGR");$("animationVtmLocation").textContent=built.locationFor("VTM");
+  $("animationSequence").innerHTML=built.frames.map((frame,index)=>`<button type="button" class="animation-step" data-animation-index="${index}"><small>M${frame.elementIndex}</small>${esc(frame.operation)}</button>`).join("");
+  $("animationSequence").querySelectorAll("button").forEach(button=>button.onclick=()=>{stopFaultReplay();faultReplay.index=Number(button.dataset.animationIndex);renderFaultReplayFrame()});
+  renderFaultReplayFrame();
+}
+function renderFaultReplayFrame(){
+  const frame=faultReplay.frames[faultReplay.index];if(!frame)return;
+  $("animationElement").textContent=`M${frame.elementIndex}`;$("animationOperation").textContent=frame.operation;$("animationAddress").textContent=frame.address;
+  $("animationAgrValue").textContent=frame.agrValue;$("animationVtmValue").textContent=frame.vtmValue;$("animationAgrChange").textContent=frame.agrChange;$("animationVtmChange").textContent=frame.vtmChange;
+  $("animationState").textContent=frame.status.label;$("animationState").dataset.state=frame.status.key;$("animationProgressBar").style.width=`${frame.status.percent}%`;$("animationMessage").textContent=frame.message;
+  $("animationRelation").classList.toggle("triggered",frame.relationTriggered);["AGR","VTM"].forEach(role=>{const card=$("animation"+role[0]+role.slice(1).toLowerCase()+"Card");card.classList.toggle("active",frame.activeRoles.includes(role));card.classList.toggle("detected",frame.status.key==="detected"&&role==="VTM")});
+  $("animationReadout").hidden=frame.expected==null;$("animationExpected").textContent=frame.expected??"—";$("animationFaulty").textContent=frame.faulty??"—";
+  $("animationPrev").disabled=faultReplay.index===0;$("animationNext").disabled=faultReplay.index>=faultReplay.frames.length-1;
+  $("animationSequence").querySelectorAll(".animation-step").forEach((step,index)=>{step.classList.toggle("active",index===faultReplay.index);step.classList.toggle("done",index<faultReplay.index)});
+  $("animationSequence").querySelector(".animation-step.active")?.scrollIntoView({behavior:"smooth",block:"nearest",inline:"center"});
+}
+function playFaultReplay(){
+  if(faultReplay.timer)return stopFaultReplay();
+  if(faultReplay.index>=faultReplay.frames.length-1)faultReplay.index=0;
+  $("animationPlay").textContent="暫停";const advance=()=>{renderFaultReplayFrame();if(faultReplay.index>=faultReplay.frames.length-1){stopFaultReplay();return}faultReplay.index++;faultReplay.timer=setTimeout(advance,Number($("animationSpeed").value)||700)};advance();
+}
 function useInBuilder(){
   if(!chosen)return;
   const {result,...sequence}=chosen;
@@ -178,4 +320,4 @@ function useInBuilder(){
   localStorage.setItem("sttmram-custom-march-enabled","true");
   location.href="index.html?custom=1";
 }
-loadSettings();renderPriority();renderAnalysisMode();$("searchBtn").onclick=search;$("simulateBtn").onclick=simulate;$("useBuilderBtn").onclick=useInBuilder;$("descriptorSaveBtn").onclick=saveDescriptorEditor;$("descriptorResetBtn").onclick=resetDescriptorEditor;$("descriptorCloseBtn").onclick=()=>{$("descriptorEditor").hidden=true};[$("simDepth"),$("simWidth")].forEach(x=>x.addEventListener("input",updateAutoLimit));document.querySelectorAll('input[name="analysisMode"]').forEach(input=>input.addEventListener("change",()=>{synthesis=null;chosen=null;$("candidateList").innerHTML="";$("selectedSequence").innerHTML='<p class="empty-state">執行分析後，這裡會顯示完整執行序列。</p>';$("faultChartGrid").innerHTML='<p class="empty-state">執行分析後，coverage 會顯示在這裡。</p>';$("simulateBtn").disabled=true;$("useBuilderBtn").disabled=true;renderAnalysisMode()}));document.querySelectorAll("input,select").forEach(x=>x.addEventListener("change",()=>{updateAutoLimit();saveSettings()}));
+loadSettings();renderPriority();renderAnalysisMode();resetFaultReplay();$("searchBtn").onclick=search;$("simulateBtn").onclick=simulate;$("useBuilderBtn").onclick=useInBuilder;$("descriptorSaveBtn").onclick=saveDescriptorEditor;$("descriptorResetBtn").onclick=resetDescriptorEditor;$("descriptorCloseBtn").onclick=()=>{$("descriptorEditor").hidden=true};$("animationFault").onchange=populateReplayVariants;$("animationVariant").onchange=buildSelectedReplay;$("animationPlay").onclick=playFaultReplay;$("animationPrev").onclick=()=>{stopFaultReplay();faultReplay.index=Math.max(0,faultReplay.index-1);renderFaultReplayFrame()};$("animationNext").onclick=()=>{stopFaultReplay();faultReplay.index=Math.min(faultReplay.frames.length-1,faultReplay.index+1);renderFaultReplayFrame()};[$("simDepth"),$("simWidth")].forEach(x=>x.addEventListener("input",updateAutoLimit));document.querySelectorAll('input[name="analysisMode"]').forEach(input=>input.addEventListener("change",()=>{synthesis=null;chosen=null;$("candidateList").innerHTML="";$("selectedSequence").innerHTML='<p class="empty-state">執行分析後，這裡會顯示完整執行序列。</p>';$("faultChartGrid").innerHTML='<p class="empty-state">執行分析後，coverage 會顯示在這裡。</p>';$("simulateBtn").disabled=true;$("useBuilderBtn").disabled=true;resetFaultReplay();renderAnalysisMode()}));document.querySelectorAll("input,select").forEach(x=>x.addEventListener("change",()=>{updateAutoLimit();saveSettings()}));
