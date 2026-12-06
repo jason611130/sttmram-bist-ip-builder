@@ -11,7 +11,7 @@
   <header class="topbar">
     <a class="brand" href="index.html"><span class="brand-mark">M</span><div><strong>STT-MRAM BIST</strong><small>Fault Simulator</small></div></a>
     <nav class="site-nav" aria-label="主要功能"><a href="index.html">BIST Builder</a><a class="active" href="fault-simulator.html">Fault Simulator</a></nav>
-    <div class="status"><span class="dot"></span> Browser Worker <span class="version">v2.37</span></div>
+    <div class="status"><span class="dot"></span> Browser Worker <span class="version">v2.38</span></div>
   </header>
 
   <main class="sim-main">
@@ -24,6 +24,8 @@
       <aside class="sim-controls">
         <div class="panel-heading"><div><p class="step">01 / MEMORY SETTINGS</p><h2>Memory 設定</h2></div></div>
         <fieldset><legend>Datasheet geometry</legend><div class="grid2"><label>Memory depth<input id="simDepth" type="number" min="2" max="65536" value="256"></label><label>Data width<input id="simWidth" type="number" min="2" max="1024" value="32"></label></div></fieldset>
+        <label>測試模型<select id="simMemoryProfile"><option value="sram">SRAM 基準（March C− 對照）</option><option value="sttmram">STT-MRAM</option></select></label>
+        <p id="simProfileNote" class="profile-note"></p>
       </aside>
 
       <section class="priority-panel">
@@ -49,7 +51,7 @@
           <legend>Custom March 搜尋</legend>
           <div class="coverage-control-grid">
             <label>Maximum N<input id="simBudget" type="number" min="1" max="100" value="12"></label>
-            <label>每層候選上限<input id="simAttempts" type="number" min="10" max="1000" step="10" value="200"></label>
+            <label>每層保留最佳候選數<input id="simAttempts" type="number" min="10" max="1000" step="1" value="16"></label>
             <label>Coverage 預設目標 (%)<input id="simCoverageTarget" type="number" min="0" max="100" step="any" value="100"></label>
             <label>個別 Fault 目標<input id="simCoverageOverrides" type="text" placeholder="AF=90, dIRF=100"></label>
             <label>每次 Read 的成本<input id="simReadCost" type="number" min="1" value="1"></label>
@@ -62,9 +64,17 @@
           <label><input id="existingMarchC" type="checkbox"><span><strong>March C− 10N</strong><small>van de Goor, 1993</small></span></label>
           <label><input id="existingMarchCM" type="checkbox"><span><strong>March CM 7N</strong><small>Yang et al., 2023</small></span></label>
         </div><small class="existing-mode-note">每個演算法會個別分析；複選時另產生 coverage-preserving 優化合併，移除不提升 fault coverage 的 operation。</small></fieldset>
-        <fieldset class="coverage-search-controls"><legend>Full geometry 驗證</legend><div class="coverage-control-grid single-control"><label>Auto instance max / fault<input id="simLimit" type="number" value="1" readonly aria-describedby="simLimitNote"><small id="simLimitNote">CFwd 固定採同一 word 相鄰 bit；依 Memory geometry 與已選 fault 自動計算</small></label></div></fieldset>
+        <fieldset class="coverage-search-controls"><legend>Full geometry 驗證</legend><div class="coverage-control-grid single-control"><label>Auto instance max / fault<input id="simLimit" type="number" value="1" readonly aria-describedby="simLimitNote"><small id="simLimitNote">Coupling 採相鄰 address 的對應 bit；依 Memory geometry 與已選 fault 自動計算</small></label></div></fieldset>
         <button id="searchBtn" class="primary coverage-search-button" type="button">執行 Hybrid TAGS 搜尋</button>
         <div id="workerStatus" class="worker-status"><i></i><span>瀏覽器計算核心已就緒</span></div>
+        <section id="searchProgress" class="search-progress" hidden aria-label="Custom March 即時搜尋進度">
+          <header><strong id="searchProgressStage" role="status">準備搜尋</strong><span id="searchProgressLayer">0N</span></header>
+          <progress id="searchProgressBar" max="100" value="0" aria-label="N 層搜尋進度"></progress>
+          <p id="searchProgressMetrics"></p><p id="searchProgressTarget"></p>
+          <div id="searchProgressCandidates" aria-label="目前搜尋候選的完整 March 序列"></div>
+          <small>N 層探索進度，非剩餘時間百分比；找到符合條件的候選後可能提前結束。</small>
+          <details><summary>最近 10 層搜尋紀錄</summary><ol id="searchProgressLog"></ol></details>
+        </section>
         <div id="faultChartGrid" class="fault-chart-grid"><p class="empty-state">執行所選 TAGS 方案後，coverage 會自動顯示在這裡。</p></div>
         <div id="coverageFoot" class="coverage-foot"></div>
       </section>
@@ -83,10 +93,21 @@
 
       <section class="simulation-animation sim-wide" aria-labelledby="animationTitle">
         <div class="panel-heading animation-heading"><div><p class="step">06 / FAULT REPLAY</p><h2 id="animationTitle">Fault Simulation 動畫</h2><small>重播一個代表性 fault instance，完整 coverage 仍由 full-geometry simulation 計算。</small></div><div class="animation-selectors"><label>Fault<select id="animationFault" disabled></select></label><label>Variant<select id="animationVariant" disabled></select></label></div></div>
+        <div class="animation-color-legend" aria-label="Fault 動畫階段顏色圖例">
+          <span class="fault-mini-stage-inactive" title="INACTIVE：目前未符合激發條件"><i aria-hidden="true"></i>灰：未激發</span>
+          <span class="fault-mini-stage-setup" title="SETUP：資料狀態已符合準備條件"><i aria-hidden="true"></i>藍：準備就緒</span>
+          <span class="fault-mini-stage-progress" title="PROGRESS：正在累積 descriptor 條件，例如連續讀取次數"><i aria-hidden="true"></i>黃：條件累積中</span>
+          <span class="fault-mini-stage-activated" title="ACTIVATED：fault 已激發，等待讀取觀察"><i aria-hidden="true"></i>橘：已激發</span>
+          <span class="fault-mini-stage-detected" title="DETECTED：已讀出與預期不同的結果"><i aria-hidden="true"></i>綠：已偵測</span>
+          <span class="fault-mini-stage-killed" title="KILLED：fault effect 在被觀察前已被覆蓋，並非已偵測"><i aria-hidden="true"></i>紅：錯誤效應被覆蓋</span>
+          <small>March 步驟：藍框＝目前執行；綠底＝已執行。</small>
+        </div>
         <div id="animationEmpty" class="animation-empty">執行分析並選擇候選演算法後，即可逐步查看每個 operation 如何激發與偵測 fault。</div>
+        <div id="animationFaultGrid" class="animation-fault-grid" hidden aria-label="Fault replay overview"></div>
         <div id="animationStage" class="animation-stage" hidden>
           <div class="animation-sequence-pane">
             <div class="animation-now"><span id="animationElement">M0</span><strong id="animationOperation">等待開始</strong><small id="animationAddress">Representative instance</small></div>
+            <div class="animation-sequence-head"><strong>完整 March 步驟</strong><small id="animationSequenceMeta">尚未載入演算法</small></div>
             <div id="animationSequence" class="animation-sequence" aria-label="March sequence timeline"></div>
             <div class="animation-controls">
               <button id="animationPrev" type="button">上一步</button>
@@ -95,6 +116,13 @@
               <label>速度<select id="animationSpeed"><option value="1200">0.5×</option><option value="700" selected>1×</option><option value="350">2×</option><option value="180">4×</option></select></label>
             </div>
           </div>
+          <section class="march-memory-view" aria-label="兩行 memory cell 示意動畫">
+            <header><strong>Memory Cell 動畫</strong><small id="marchMemoryMeta"></small></header>
+            <p id="marchMemoryAction">等待播放</p>
+            <div id="marchMemoryRows"></div>
+            <small id="marchMemoryReadout"></small>
+            <small class="march-memory-note">正常 memory 的讀寫示意（未注入 fault）；Fault 激發狀態請看上方卡片。</small>
+          </section>
           <div class="animation-cells" aria-live="polite">
             <article id="animationAgrCard" class="memory-cell-card"><header><span>AGR</span><small id="animationAgrLocation">A0 / B0</small></header><strong id="animationAgrValue">0</strong><p id="animationAgrChange">等待 operation</p></article>
             <div id="animationRelation" class="cell-relation"><span>同一 cell</span><i></i></div>

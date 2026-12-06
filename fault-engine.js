@@ -64,10 +64,23 @@
       {id:"dTF0to1",trigger:{target:"VTM",operation:"write",transition:"0->1",requires_predecessor:true},effect:{target:"VTM",state:"hold"}},
       {id:"dTF1to0",trigger:{target:"VTM",operation:"write",transition:"1->0",requires_predecessor:true},effect:{target:"VTM",state:"hold"}}]}
   ];
+  // Coupling location is independent of memory technology.
+  for(const descriptor of descriptorDefinitions)if(["CFwd","CFst","CFid","CFin"].includes(descriptor.id)){
+    descriptor.relation="adjacent_address";
+    descriptor.description+=" 位置：相鄰 address 的對應 bit。";
+  }
   const descriptorOrder=["SAF","TF","RDF","AF","CFwd","CFst","CFid","CFin","WDF","IRF","DRF","dIRF","dRDF","dTF","RTF","TRDF","TWF","SWF"];
   const descriptors=descriptorOrder.map(id=>descriptorDefinitions.find(descriptor=>descriptor.id===id));
   const byId=Object.fromEntries(descriptors.map(x=>[x.id,x]));
   const clone=x=>JSON.parse(JSON.stringify(x));
+  const sramFaults=["SAF","TF","AF","CFst","CFid","CFin"];
+  function sramBaselineOverrides(){
+    const result=Object.fromEntries(sramFaults.map(id=>[id,clone(byId[id])]));
+    for(const id of ["AF","CFst","CFid","CFin"])result[id].relation="adjacent_address";
+    result.CFst.description="SRAM state coupling：aggressor 固定處於某狀態時，victim 被強迫為 0 或 1；跨相鄰 address、相同 bit。";
+    result.CFst.variants=[0,1].flatMap(a=>[0,1].map(v=>({id:`CFst_A${a}_F${v}`,stateCoupling:{aggressorState:a,forcedValue:v},trigger:{target:"AGR",operation:"state",state:a},effect:{target:"VTM",state:`force${v}`}})));
+    return result;
+  }
   const bit=(p,b)=>p==="0"||p==="00"?0:p==="1"||p==="11"?1:p==="01"?(b&1):1-(b&1);
   function* roleMaps(depth,width,relation){
     if(relation==="single"){for(let a=0;a<depth;a++)for(let b=0;b<width;b++)yield {VTM:[a,b]};return}
@@ -118,6 +131,8 @@
     if(variant.initial_state!==undefined)faulty[variant.effect.target||"VTM"]=Number(variant.initial_state);
     const trigger=variant.trigger,effect=variant.effect,need=Math.max(1,Number(trigger.repeat||1));
     let repeats=0,activated=false,globalStep=0;
+    const applyStaticCoupling=()=>{if(variant.stateCoupling&&faulty.AGR===variant.stateCoupling.aggressorState){faulty.VTM=variant.stateCoupling.forcedValue;activated=true}};
+    applyStaticCoupling();
     const addresses=[...new Set(Object.values(roles).map(x=>x[0]))].sort((a,b)=>a-b);
     const at={}; Object.entries(roles).forEach(([r,l])=>(at[l[0]]||(at[l[0]]=[])).push(r));
     for(let ei=0;ei<elements.length;ei++){
@@ -136,6 +151,7 @@
           if(kind==="w"||kind==="ws"){
             local.forEach(r=>golden[r]=faulty[r]=writes[r]);
             if(fires){activated=true;stateEffect(faulty,effect.target||"VTM",effect.state,before)}
+            applyStaticCoupling();
             continue;
           }
           if(kind==="idle"){
@@ -151,7 +167,8 @@
         }
       }
     }
-    return {detected:false,activated,witness:null,descriptorState:instanceDescriptorState(trigger,effect,golden,faulty,repeats,need,activated,false)};
+    const terminalKey=JSON.stringify([golden,faulty,Math.min(repeats,need),activated]);
+    return {detected:false,activated,witness:null,terminalKey,descriptorState:instanceDescriptorState(trigger,effect,golden,faulty,repeats,need,activated,false)};
   }
   function ramsesConditionMatches(condition,kind,value,before,after,hasPredecessor){
     const flag=String(condition.flag||"").toUpperCase();
@@ -197,16 +214,18 @@
     }
     const need=Math.max(...(variant.agr||[]).map(condition=>Number(condition.repeat||1)),1),setup=ramsesSetupReady(variant.agr||[],states[agrRole]);
     const descriptorState=pending?{label:"ACTIVATED",rank:800,progress:maxProgress,need,killed:false}:maxProgress>0&&maxProgress<need?{label:"PROGRESS",rank:400+Math.round(maxProgress/need*300),progress:maxProgress,need,killed:false}:setup?{label:"SETUP",rank:200,progress:0,need,killed:false}:{label:recovered?"KILLED":"INACTIVE",rank:0,progress:0,need,killed:recovered};
-    return {detected:false,activated,witness:null,descriptorState};
+    const terminalKey=JSON.stringify([states,pending,[...agrRuns].map(([index,run])=>[index,Math.min(run,Number(variant.agr[index].repeat||1))]),pending?Math.min(1,vtmAccessStep-activatedAtVtmStep):0]);
+    return {detected:false,activated,witness:null,terminalKey,descriptorState};
   }
   function simulateRamsesDescriptor(d,depth,width,elements,maxInstances,includeDescriptorStates=false){
     const variants=d.ramsesVariants||[],relation=variants.some(variant=>variant.suspect==="#")?"adjacent_address":variants.some(variant=>variant.suspect==="*")?"same_word_adjacent":"single",maps=[...roleMaps(depth,width,relation)],total=maps.length*variants.length;
     if(!variants.length)return {id:d.id,name:d.name,description:d.description,status:"unsupported",reason:"Editable descriptor 沒有可執行 variant。",injected:0,detected:0,undetected:0,coverage:null};
     if(total>maxInstances)return {id:d.id,name:d.name,description:d.description,status:"limit",reason:`${total.toLocaleString()} instances 超過 ${maxInstances.toLocaleString()} 上限。`,injected:total,activated:0,detected:0,undetected:total,coverage:null};
-    let detected=0,activated=0,first=null;const instanceStates=[];
-    for(const variant of variants)for(const roles of maps){const outcome=simulateRamsesInstance(variant,roles,elements);if(outcome.activated)activated++;if(outcome.detected){detected++;if(!first)first=outcome.witness}if(includeDescriptorStates)instanceStates.push(outcome.descriptorState.rank)}
+    let detected=0,activated=0,first=null;const instanceStates=[],terminalStates=[];
+    for(const variant of variants)for(const roles of maps){const outcome=simulateRamsesInstance(variant,roles,elements);if(outcome.activated)activated++;if(outcome.detected){detected++;if(!first)first=outcome.witness}if(includeDescriptorStates){instanceStates.push(outcome.descriptorState.rank);terminalStates.push(outcome.detected?"D":outcome.terminalKey)}}
     const result={id:d.id,name:d.name,description:d.description,status:"complete",relation,injected:total,activated,detected,undetected:total-detected,coverage:total?Math.round(detected/total*1e8)/1e6:null,first_detection:first};
     if(includeDescriptorStates){result.instanceStates=instanceStates;result.descriptorProgress=instanceStates.length?Math.round(instanceStates.reduce((sum,value)=>sum+value,0)/instanceStates.length*1e4)/1e4:0;result.stateCounts=instanceStates.reduce((counts,value)=>{const label=value>=1000?"DETECTED":value>=800?"ACTIVATED":value>=400?"PROGRESS":value>=200?"SETUP":"INACTIVE";counts[label]=(counts[label]||0)+1;return counts},{})}
+    if(includeDescriptorStates)result.terminalStates=terminalStates;
     return result;
   }
   function simulateDescriptor(d,depth,width,elements,override,maxInstances,includeDescriptorStates=false){
@@ -216,11 +235,12 @@
     const relation=d.relation;
     const maps=[...roleMaps(depth,width,relation)],total=maps.length*d.variants.length;
     if(total>maxInstances)return {id:d.id,name:d.name,description:d.description,status:"limit",reason:`${total.toLocaleString()} instances 超過 ${maxInstances.toLocaleString()} 上限。`,injected:total,activated:0,detected:0,undetected:total,coverage:null};
-    let detected=0,activated=0,first=null;const instanceStates=[];
-    for(const variant of d.variants)for(const roles of maps){const r=simulateInstance(d,variant,roles,elements);if(r.activated)activated++;if(r.detected){detected++;if(!first)first=r.witness}if(includeDescriptorStates)instanceStates.push(r.descriptorState.rank)}
+    let detected=0,activated=0,first=null;const instanceStates=[],terminalStates=[];
+    for(const variant of d.variants)for(const roles of maps){const r=simulateInstance(d,variant,roles,elements);if(r.activated)activated++;if(r.detected){detected++;if(!first)first=r.witness}if(includeDescriptorStates){instanceStates.push(r.descriptorState.rank);terminalStates.push(r.detected?"D":r.terminalKey)}}
     const result={id:d.id,name:d.name,description:d.description,status:"complete",relation,injected:total,activated,detected,undetected:total-detected,coverage:total?Math.round(detected/total*1e8)/1e6:null,first_detection:first};
     if(includeDescriptorStates){
       result.instanceStates=instanceStates;
+      result.terminalStates=terminalStates;
       result.descriptorProgress=instanceStates.length?Math.round(instanceStates.reduce((sum,value)=>sum+value,0)/instanceStates.length*1e4)/1e4:0;
       result.stateCounts=instanceStates.reduce((counts,value)=>{const label=value>=1000?"DETECTED":value>=800?"ACTIVATED":value>=400?"PROGRESS":value>=200?"SETUP":"INACTIVE";counts[label]=(counts[label]||0)+1;return counts},{});
     }
@@ -231,7 +251,7 @@
     if(!Number.isInteger(depth)||depth<2||depth>65536)throw new Error("Memory depth 必須為 2–65536");
     if(!Number.isInteger(width)||width<2||width>1024)throw new Error("Data width 必須為 2–1024");
     const elements=request.sequence||[];if(!elements.length)throw new Error("至少需要一個 sequence element");
-    const faults=request.faults&&request.faults.length?request.faults:descriptors.map(x=>x.id),max=Number(request.maxInstances||250000),relation=request.couplingRelation||"same_word_adjacent";
+    const faults=request.faults&&request.faults.length?request.faults:descriptors.map(x=>x.id),max=Number(request.maxInstances||250000),relation=request.couplingRelation||"adjacent_address";
     const includeDescriptorStates=Boolean(request.includeDescriptorStates);
     const descriptorOverrides=request.descriptorOverrides||{},models=faults.map(id=>{if(!byId[id])throw new Error(`Unknown descriptor: ${id}`);const descriptor=descriptorOverrides[id]?{...byId[id],...clone(descriptorOverrides[id]),id}:byId[id];return simulateDescriptor(descriptor,depth,width,elements,relation,max,includeDescriptorStates)});
     const complete=models.filter(x=>x.status==="complete"),injected=complete.reduce((s,x)=>s+x.injected,0),detected=complete.reduce((s,x)=>s+x.detected,0);
@@ -281,14 +301,16 @@
     return out;
   }
   function evaluate(elements,faults,descriptorOverrides){
-    const result=simulate({memory:{depth:4,dataWidth:2},sequence:elements,faults,couplingRelation:"same_word_adjacent",maxInstances:10000,includeDescriptorStates:true,descriptorOverrides});
+    const result=simulate({memory:{depth:4,dataWidth:2},sequence:elements,faults,couplingRelation:"adjacent_address",maxInstances:10000,includeDescriptorStates:true,descriptorOverrides});
     let sum=0,total=0,detectedModels=0;const coverages={},descriptorProgress={},descriptorStates={},stateCounts={};
     result.models.forEach((m,i)=>{
       coverages[m.id]=m.coverage;descriptorProgress[m.id]=m.descriptorProgress??-1;descriptorStates[m.id]=m.instanceStates||[];stateCounts[m.id]=m.stateCounts||{};
       if(m.coverage!=null){const w=faults.length-i;sum+=m.coverage*w;total+=w;if(m.coverage>0)detectedModels++}
     });
     const stateVector=faults.flatMap(id=>descriptorStates[id]||[]);
-    return {score:total?Math.round(sum/total*1e6)/1e6:0,detectedModels,coverages,priorityVector:faults.map(id=>coverages[id]==null?-1:Number(coverages[id])),descriptorProgress,descriptorVector:faults.map(id=>descriptorProgress[id]??-1),descriptorStates,stateCounts,stateVector,canonicalSummary:result.summary};
+    // Preserve the actual unresolved states, not just their SETUP/PROGRESS rank.
+    const terminalSignature=JSON.stringify(result.models.map(model=>model.terminalStates||[]));
+    return {score:total?Math.round(sum/total*1e6)/1e6:0,detectedModels,coverages,priorityVector:faults.map(id=>coverages[id]==null?-1:Number(coverages[id])),descriptorProgress,descriptorVector:faults.map(id=>descriptorProgress[id]??-1),descriptorStates,stateCounts,stateVector,terminalSignature,canonicalSummary:result.summary};
   }
   function compareCandidates(a,b,faults){
     // Strict priority: finish each fault's detected/progress objective before the
@@ -431,7 +453,7 @@
   function searchMarch(request){
     const started=performance.now();
     const {memory,maxInstances,couplingRelation,descriptorOverrides={}}=request;
-    const {maxN}=request,limit=request.frontierLimit??200;
+    const {maxN}=request,limit=request.frontierLimit??16;
     const faults=[...new Set(request.faults||[])].filter(id=>byId[id]);
     const {read=1,write=1}=request.operationCosts||{};
     if(!Number.isInteger(maxN)||maxN<1||maxN>100)throw new Error("Maximum N 必須為 1–100");
@@ -450,23 +472,57 @@
     };
     const buckets=Array.from({length:maxN+1},()=>new Map()),history=[];
     const checked=new Set(),verified=[];
-    let evaluatedCandidates=0,best=null,shortlist=[];
-    const put=(elements,family)=>{
+    let evaluatedCandidates=0,best=null,shortlist=[],stagnantLayers=0,lastProgress=null;
+    let progressState={stage:"preparing",n:0,kept:0,activeFault:null},lastReport=-Infinity;
+    function candidateSnapshot(candidate){
+      if(!candidate)return null;
+      return {usedN:candidate.usedN,estimatedCost:candidate.estimatedCost,elements:clone(candidate.elements),
+        coverages:candidate.result?Object.fromEntries(candidate.result.models.map(model=>[model.id,model.coverage])):{...candidate.coverages},
+        basis:candidate.result?"full-geometry":"canonical",targetMet:candidate.met===true};
+    }
+    function report(stage,extra={},force=false){
+      progressState={...progressState,...extra,stage};
+      if(typeof request.onProgress!=="function")return;
+      const now=performance.now();if(!force&&now-lastReport<120)return;
+      lastReport=now;
+      request.onProgress({...progressState,maxN,frontierLimit:limit,evaluatedCandidates,
+        verifiedCandidates:verified.length,bestN:best?.usedN??null,bestVerifiedCandidate:candidateSnapshot(best),elapsedSeconds:(now-started)/1000});
+    }
+    report("preparing",{},true);
+    const put=(elements,family,parent=null)=>{
       const usedN=countN(elements);
       if(!usedN||usedN>maxN||(best&&cost(elements)>=best.estimatedCost))return;
       let list=buckets[usedN].get(family);
       if(!list)buckets[usedN].set(family,list=new Map());
-      if(list.size<limit*2)list.set(candidateKey(elements),elements);
+      if(list.size<limit*2)list.set(candidateKey(elements),{elements,parent});
     };
-    const assess=elements=>({elements,usedN:countN(elements),estimatedCost:cost(elements),...evaluate(elements,faults,descriptorOverrides)});
+    const readContextLimit=Math.max(1,...faults.flatMap(id=>{
+      const model=descriptorOverrides[id]||byId[id];
+      return (model.ramsesVariants||model.variants||[]).flatMap(variant=>(variant.agr||[variant.trigger]).map(condition=>Number(condition?.repeat||1)));
+    }));
+    const contextKey=elements=>{
+      const last=elements.at(-1),operations=last.operations,op=operations.at(-1);
+      let reads=0;for(let i=operations.length-1;i>=0&&operations[i].kind==="r";i--)reads++;
+      // Include continuation context: splitting a read run changes what a later
+      // extension can activate even when the current terminal ranks are equal.
+      return [last.direction,op.kind,op.pattern,Math.min(reads,readContextLimit),operations.length>1];
+    };
+    const assess=elements=>{
+      const metrics=evaluate(elements,faults,descriptorOverrides);
+      return {elements,usedN:countN(elements),estimatedCost:cost(elements),...metrics,
+        searchStateKey:JSON.stringify([metrics.terminalSignature,contextKey(elements)])};
+    };
     function verify(candidate){
       const key=candidateKey(candidate.elements);
       if(checked.has(key))return null;
       checked.add(key);
+      const previousStage=progressState.stage;
+      report("verifying",{candidateN:candidate.usedN,verifyingCandidate:candidateSnapshot(candidate)},true);
       const result=run(candidate.elements,memory),status=classify(result);
       const entry={...candidate,...status,result};
       verified.push(entry);
       if(entry.met&&(!best||entry.estimatedCost<best.estimatedCost||entry.estimatedCost===best.estimatedCost&&entry.elements.length<best.elements.length))best=entry;
+      report(previousStage,{candidateN:null,verifyingCandidate:null},true);
       return entry;
     }
     function compare(a,b){
@@ -477,18 +533,20 @@
         const delta=Math.min(targets[id],coverage(b))-Math.min(targets[id],coverage(a));
         if(delta)return delta;
       }
-      return compareCandidates(a,b,faults)||a.estimatedCost-b.estimatedCost;
+      for(let i=0;i<faults.length;i++){
+        const delta=b.descriptorVector[i]-a.descriptorVector[i];if(delta)return delta;
+      }
+      return a.estimatedCost-b.estimatedCost||a.usedN-b.usedN||a.elements.length-b.elements.length;
     }
     function retain(candidates){
-      const groups=[[],[],[]];
+      const retained=[],states=new Set();
       for(const candidate of candidates.sort(compare)){
         const elements=candidate.elements;
-        const group=elements.length===1?0:elements.every(element=>element.direction===elements[0].direction)?1:2;
-        groups[group].push(candidate);
-      }
-      const retained=[];
-      for(let i=0;retained.length<limit&&groups.some(group=>i<group.length);i++){
-        for(const group of groups)if(group[i]&&retained.length<limit)retained.push(group[i]);
+        const signature=candidate.searchStateKey;
+        if(states.has(signature))continue;
+        states.add(signature);
+        retained.push(candidate);
+        if(retained.length>=limit)break;
       }
       return retained;
     }
@@ -534,6 +592,7 @@
     }
     for(const pattern of patterns)for(const direction of directions)put([{direction,operations:[{kind:"w",pattern}]}],"root");
     const seeds=request.seeds||[];
+    report("seeds",{},true);
     const combinations=seeds.flatMap((left,index)=>seeds.slice(index+1).map(right=>[...left,...right]));
     for(const elements of [...seeds,...combinations,seeds.flat()]){
       if(countN(elements)>maxN||!countN(elements))continue;
@@ -544,42 +603,113 @@
     }
     for(let n=1;n<=maxN;n++){
       if(best&&n*Math.min(read,write)>=best.estimatedCost)break;
-      const layer=new Map();
-      function add(elements){
+      report("expanding",{n,kept:0},true);
+      const layer=new Map();let rejectedNoContribution=0;
+      function add(elements,parent=null){
         const key=candidateKey(elements);
         if(!layer.has(key)&&(!best||cost(elements)<best.estimatedCost)){
-          layer.set(key,assess(elements));
+          const candidate=assess(elements);
           evaluatedCandidates++;
+          report(progressState.stage);
+          const previousCoverage=parent?.contributionCoverage||parent?.priorityVector;
+          const previousStates=parent?.contributionStates||parent?.stateVector;
+          // Compare against the entire path's high-water marks. Resetting and
+          // re-creating an already-seen SETUP/PROGRESS state is not new work.
+          const seenStates=parent?.seenTerminalStates||[parent?.searchStateKey];
+          const newPreparation=parent&&!seenStates.includes(candidate.searchStateKey);
+          if(parent&&!newPreparation&&!coverageContribution(candidate,previousCoverage)&&!descriptorContribution(candidate,previousStates)){
+            rejectedNoContribution++;return;
+          }
+          candidate.contributionCoverage=candidate.priorityVector.map((value,i)=>Math.max(value,previousCoverage?.[i]??-1));
+          candidate.contributionStates=candidate.stateVector.map((value,i)=>Math.max(value,previousStates?.[i]??-1));
+          candidate.seenTerminalStates=[...(parent?seenStates:[]),candidate.searchStateKey];
+          layer.set(key,candidate);
         }
       }
-      for(const family of buckets[n].values())for(const elements of family.values())add(elements);
+      for(const family of buckets[n].values())for(const entry of family.values())add(entry.elements,entry.parent);
       buckets[n].clear();
       let beam=retain([...layer.values()]);
-      // Split at every boundary of the leading candidates in this layer.
-      // A split changes address order, not N, and must be simulated again.
-      for(const candidate of beam.slice(0,Math.min(16,limit))){
+      const leader=[...beam].sort(compare)[0];
+      const progress=leader?JSON.stringify([leader.priorityVector,leader.descriptorVector]):null;
+      stagnantLayers=progress!==null&&progress===lastProgress?stagnantLayers+1:0;lastProgress=progress;
+      // Every distinct retained state gets a turn. Prefer write/read boundaries
+      // for unresolved coupling/address faults and avoid breaking required runs.
+      const proposals=beam.map(candidate=>{
+        const missing=faults.filter(id=>candidate.coverages[id]!=null&&candidate.coverages[id]<targets[id]);
+        const crossCell=missing.some(id=>(descriptorOverrides[id]||byId[id]).roles?.includes("AGR")||id==="AF");
+        const cuts=[];
         candidate.elements.forEach((element,index)=>{
-          for(let cut=1;cut<element.operations.length;cut++)for(const direction of directions){
-            add([...candidate.elements.slice(0,index),
-              {...element,operations:element.operations.slice(0,cut)},
-              {direction,operations:element.operations.slice(cut)},...candidate.elements.slice(index+1)]);
+          for(let cut=1;cut<element.operations.length;cut++){
+            const left=element.operations[cut-1],right=element.operations[cut];
+            const priority=(crossCell&&left.kind!==right.kind?4:0)-(left.kind==="r"&&right.kind==="r"?2:0);
+            for(const direction of [element.direction==="up"?"down":"up",element.direction])cuts.push({candidate,index,cut,direction,priority});
           }
         });
+        return cuts.sort((a,b)=>b.priority-a.priority||b.index-a.index||a.cut-b.cut);
+      });
+      const splitBudget=limit*4*(1+Math.min(stagnantLayers,3));
+      report("splitting",{kept:beam.length,splitBudget,activeFault:activeTargetFault(leader,faults),leadingCandidate:candidateSnapshot(leader)},true);
+      let splitEvaluated=0;const splitParents=new Set();
+      for(let round=0;splitEvaluated<splitBudget&&proposals.some(cuts=>round<cuts.length);round++){
+        for(let i=0;i<proposals.length&&splitEvaluated<splitBudget;i++){
+          const proposal=proposals[i][round];if(!proposal)continue;
+          const {candidate,index,cut,direction}=proposal,element=candidate.elements[index];
+          add([...candidate.elements.slice(0,index),
+            {...element,operations:element.operations.slice(0,cut)},
+            {direction,operations:element.operations.slice(cut)},...candidate.elements.slice(index+1)],candidate);
+          splitEvaluated++;splitParents.add(i);
+        }
       }
       beam=retain([...layer.values()]);
       shortlist=[...shortlist,...beam].sort(compare).slice(0,8);
       const ready=beam.filter(candidate=>faults.some(id=>candidate.coverages[id]!=null)&&faults.every(id=>candidate.coverages[id]==null||candidate.coverages[id]>=targets[id]));
       ready.sort((a,b)=>a.estimatedCost-b.estimatedCost);
       for(const candidate of ready.slice(0,6))if(!best||candidate.estimatedCost<best.estimatedCost)verify(candidate);
-      history.push({n,kept:beam.length,generated:layer.size,activeFault:activeTargetFault([...beam].sort(compare)[0],faults)});
+      history.push({n,kept:beam.length,generated:layer.size,rejectedNoContribution,splitBudget,splitEvaluated,splitParents:splitParents.size,stagnantLayers,activeFault:activeTargetFault([...beam].sort(compare)[0],faults)});
+      report("layer-complete",{kept:beam.length,activeFault:history.at(-1).activeFault,rejectedNoContribution,splitEvaluated,leadingCandidate:candidateSnapshot([...beam].sort(compare)[0])},true);
       const iterators=beam.map(extensions);
       for(let next=iterators.map(iterator=>iterator.next());next.some(item=>!item.done);next=iterators.map(iterator=>iterator.next())){
-        for(const item of next)if(!item.done)put(...item.value);
+        for(let i=0;i<next.length;i++)if(!next[i].done)put(...next[i].value,beam[i]);
       }
     }
+    // Descriptor-guided preparation/activation/observation blocks. Evaluate the
+    // whole block so a necessary background write may temporarily leave ranks flat.
+    // This is a greedy complement to the beam, not a claim of exhaustive search.
+    function completeCoupling(start){
+      report("coupling",{},true);
+      let current=start;
+      const coupling=faults.filter(id=>["CFwd","CFid","CFin","CFst"].includes(id));
+      if(!coupling.length)return current;
+      while(current.usedN<maxN){
+        let next=null;
+        for(const from of patterns)for(const to of patterns){
+          const background=patternBefore(current.elements,current.elements.length);
+          const block=[...(from===background?[]:[{kind:"w",pattern:from}]),{kind:"w",pattern:to},{kind:"r",pattern:to}];
+          const last=current.elements.at(-1);
+          const elements=[...current.elements.slice(0,-1),{...last,operations:[...last.operations,...block]}];
+          if(countN(elements)>maxN)continue;
+          const trial=assess(elements);evaluatedCandidates++;
+          report("coupling");
+          if(!coupling.some(id=>trial.coverages[id]>current.coverages[id]))continue;
+          if(faults.some(id=>current.coverages[id]!=null&&trial.coverages[id]<current.coverages[id]))continue;
+          if(!next||compare(trial,next)<0)next=trial;
+        }
+        if(!next)break;
+        current=next;
+        verify(current);
+        if(faults.every(id=>current.coverages[id]==null||current.coverages[id]>=targets[id]))break;
+      }
+      return current;
+    }
+    for(const candidate of shortlist.slice(0,2))completeCoupling(candidate);
+    // Retain a short construction path too: long high-ranking beam entries
+    // may have no N budget left for the missing coupling backgrounds.
+    if(faults.some(id=>["CFwd","CFid","CFin","CFst"].includes(id)))
+      completeCoupling(assess([{direction:"up",operations:[{kind:"w",pattern:"0"}]}]));
     for(const candidate of shortlist)if(!best||candidate.estimatedCost<best.estimatedCost)verify(candidate);
     // Remove redundant operations or join adjacent passes only after full verification.
     if(best){
+      report("minimizing",{},true);
       let trials=0,improved=true;
       while(improved&&trials<32){
         improved=false;
@@ -611,6 +741,7 @@
       ...entry,rank:index+1,name:`Descriptor Beam March ${entry.usedN}N · Candidate ${index+1}`,
       coverages:Object.fromEntries(entry.result.models.map(model=>[model.id,model.coverage]))
     }));
+    report("complete",{n:history.at(-1)?.n??0,solutionN:candidates[0]?.usedN??null,targetMet:Boolean(candidates[0]?.met),leadingCandidate:candidateSnapshot(candidates[0])},true);
     return {candidates,history,targets,evaluatedCandidates,maxN,frontierLimit:limit,stoppedAtN:history.at(-1)?.n??0,
       activeTargetFault:candidates[0]?.unmet[0],elapsedSeconds:(performance.now()-started)/1000};
   }
@@ -643,5 +774,5 @@
     const unavailable=candidate.unavailable.length?` · N/A：${candidate.unavailable.join("、")}`:"";
     return `${outcome} · ${candidate.usedN}N · 成本 ${candidate.estimatedCost}／address${unavailable}`;
   }
-  return {descriptors:clone(descriptors),simulate,synthesize,searchMarch,parseCoverageTargets,searchStatus,analyze,optimize,countN,groupMarchElements};
+  return {descriptors:clone(descriptors),sramFaults:[...sramFaults],sramBaselineOverrides,simulate,synthesize,searchMarch,parseCoverageTargets,searchStatus,analyze,optimize,countN,groupMarchElements};
 });

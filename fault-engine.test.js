@@ -114,7 +114,7 @@ const extendedCoupling=engine.simulate({
 assert.equal(extendedCoupling.models.find(model=>model.id==="AF").injected,24,"AF must inject both adjacent-address orders");
 for(const id of ["CFst","CFid","CFin"]){
   const model=extendedCoupling.models.find(item=>item.id===id);
-  assert.equal(model.injected,32,`${id} must inject both AGR/VTM bit orders`);
+  assert.equal(model.injected,48,`${id} must inject both adjacent-address orders and corresponding bits`);
   assert.ok(model.detected>0,`${id} must be executable by digital March operations`);
 }
 
@@ -205,13 +205,55 @@ assert.equal(dirfWinner.result.memory.dataWidth,4);
 assert.ok(dirfWinner.elements.some(element=>element.operations.filter(op=>op.kind==="r").length===4));
 assert.ok(beamDirf.history.every(level=>level.kept<=30));
 
-const beamAddress=engine.searchMarch({memory:beamMemory,faults:["AF"],maxN:10});
+const beamAddress=engine.searchMarch({memory:beamMemory,faults:["AF"],maxN:10,frontierLimit:30});
 assert.equal(beamAddress.candidates[0].result.models[0].coverage,100);
 assert.ok(beamAddress.candidates[0].elements.length>1);
+assert.ok(beamAddress.history.some(level=>level.splitParents>16),"split exploration must reach more than the top 16 states");
+assert.ok(beamAddress.history.every(level=>level.splitEvaluated<=level.splitBudget));
 
 const tooShort=engine.searchMarch({memory:beamMemory,faults:["dIRF","RTF"],maxN:4,frontierLimit:30});
 assert.equal(tooShort.candidates[0].met,false);
 assert.deepEqual(tooShort.candidates[0].unmet,["dIRF"]);
 assert.deepEqual(tooShort.candidates[0].unavailable,["RTF"]);
 
+// Progress must survive before detection, while redundant reads/passes are rejected.
+assert.ok(tooShort.history.some(level=>level.rejectedNoContribution>0));
+assert.ok(tooShort.candidates[0].descriptorProgress.dIRF>0);
+const contributionSearch=engine.searchMarch({memory:beamMemory,
+  faults:["SAF","TF","dIRF","CFwd"],maxN:24,frontierLimit:30});
+assert.ok(contributionSearch.history.reduce((sum,level)=>sum+level.rejectedNoContribution,0)>0);
+assert.ok(contributionSearch.candidates[0].coverages.CFwd>25);
+assert.equal(contributionSearch.candidates[0].coverages.dIRF,100);
+
+const couplingPreparation=pattern=>engine.analyze({faults:["CFwd"],sequence:[
+  {direction:"up",operations:[{kind:"w",pattern}]}]}).candidate;
+assert.notEqual(couplingPreparation("0").terminalSignature,couplingPreparation("1").terminalSignature);
+const coupling37=engine.searchMarch({memory:beamMemory,faults:["CFwd"],maxN:37,frontierLimit:30});
+assert.equal(coupling37.candidates[0].met,true);
+assert.equal(coupling37.candidates[0].coverages.CFwd,100);
+assert.ok(coupling37.candidates[0].usedN<=37);
+
 console.log("fault-engine descriptor-progress and beam-search tests passed");
+const default16=engine.searchMarch({memory:beamMemory,faults:["SAF","TF"],maxN:10});
+assert.equal(default16.frontierLimit,16);
+assert.ok(default16.history.every(level=>level.kept<=16));
+
+const sramMarchC=[
+  ["up",["w0"]],["up",["r0","w1"]],["up",["r1","w0"]],
+  ["down",["r0","w1"]],["down",["r1","w0"]],["up",["r0"]]
+].map(([direction,ops])=>({direction,operations:ops.map(op=>({kind:op[0],pattern:op.slice(1)}))}));
+const sramResult=engine.simulate({memory:{depth:256,dataWidth:32},sequence:sramMarchC,
+  faults:engine.sramFaults,descriptorOverrides:engine.sramBaselineOverrides(),maxInstances:100000});
+assert.equal(sramResult.models.length,6);
+assert.ok(sramResult.models.every(model=>model.status==="complete"&&model.coverage===100));
+assert.equal(sramResult.summary.detected,261248);
+assert.equal(sramResult.summary.injected,261248);
+assert.equal(engine.sramBaselineOverrides().CFst.variants.length,4);
+assert.equal(engine.descriptors.find(model=>model.id==="CFst").relation,"adjacent_address");
+const addressCoupling=engine.simulate({memory:{depth:256,dataWidth:32},sequence:sramMarchC,
+  faults:["CFwd","CFst","CFid","CFin"],maxInstances:100000});
+assert.ok(addressCoupling.models.every(model=>model.relation==="adjacent_address"&&model.coverage===100&&model.injected===65280));
+const intraWord=engine.simulate({memory:{depth:4,dataWidth:2},sequence:sramMarchC,
+  faults:["CFin"],descriptorOverrides:{CFin:{relation:"same_word_adjacent"}},maxInstances:1000});
+assert.equal(intraWord.models[0].injected,32,"explicit intra-word model remains supported");
+assert.equal(intraWord.models[0].coverage,0);
