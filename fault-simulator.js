@@ -1,41 +1,47 @@
 const $=id=>document.getElementById(id);
 const descriptors=FaultEngine.descriptors;
-let priority=descriptors.map(x=>x.id),selected=new Set(priority),synthesis=null,chosen=null,requestId=0;
+let simulationProfile=MemoryProfiles.current();
+const profileConfig=FaultEngine.memoryProfiles[simulationProfile];
+const settingsKey=MemoryProfiles.key("simulator-settings",simulationProfile);
+let priority=moveConditionalFaultsLast([...profileConfig.faults]),selected=new Set(profileConfig.defaults),synthesis=null,chosen=null,requestId=0;
 const pending=new Map();
-const worker=new Worker("fault-worker.js?v=2.38.0");
+const worker=new Worker("fault-worker.js?v=2.39.0");
 worker.onmessage=({data})=>{const p=pending.get(data.id);if(!p)return;if(data.event==="progress"){p.onProgress?.(data.progress);return}pending.delete(data.id);data.ok?p.resolve(data.result):p.reject(new Error(data.error))};
 worker.onerror=error=>setStatus(`Worker 錯誤：${error.message}`,"error");
-function callWorker(type,payload,onProgress){return new Promise((resolve,reject)=>{const id=++requestId;pending.set(id,{resolve,reject,onProgress});worker.postMessage({id,type,payload})})}
+function callWorker(type,payload,onProgress){return new Promise((resolve,reject)=>{const id=++requestId;pending.set(id,{resolve,reject,onProgress});worker.postMessage({id,type,payload:{...payload,profile:typeof simulationProfile==="undefined"?undefined:simulationProfile}})})}
 const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt=n=>Number(n||0).toLocaleString();
 let analysisMode="search";
-const descriptorStorageKey="sttmram-ramses-descriptor-overrides-v1";
+const descriptorStorageKey=MemoryProfiles.key("descriptor-overrides",simulationProfile);
 let descriptorOverrides={},editingDescriptorId=null;
 let faultReplay={frames:[],index:0,timer:null,variant:null,roles:null};
 let faultOverviewReplays={},faultOverviewTick=0;
 let faultReplayAddresses=[0];
 let marchMemoryReplay=[];
-let simulationProfile=localStorage.getItem("sttmram-memory-profile")||"sram",profileInitialized=false;
+let profileInitialized=false;
 function applyMemoryProfile(profile){
-  const previousProfile=simulationProfile;
-  if(profile==="sram"&&simulationProfile!=="sram")localStorage.setItem("sttmram-stt-selection",JSON.stringify([...selected]));
-  simulationProfile=profile;localStorage.setItem("sttmram-memory-profile",profile);
-  $("simMemoryProfile").value=profile;document.body.classList.toggle("sim-sram",profile==="sram");
-  if(profile==="sram"){
-    selected=new Set(FaultEngine.sramFaults);
+  MemoryProfiles.set(profile);MemoryProfiles.links(profile);
+  $("simMemoryProfile").value=profile;
+  $("simProfileNote").textContent=profileConfig.note;
+  $("simProfileSources").innerHTML=MemoryProfiles.sources(profile);
+  $("faultProfileSummary").textContent=`${profileConfig.name} 可選 ${profileConfig.faults.length} 類；每類旁標示用途，僅勾選項目納入 coverage。排序越上方越優先。`;
+  document.querySelectorAll('[data-profile-name]').forEach(e=>e.textContent=profileConfig.name);
+  fixedAlgorithms.forEach(a=>{const input=$("existing"+a.id),allowed=profile!=="sram"||a.id==="MarchC";input.closest("label").hidden=!allowed;if(!allowed)input.checked=false});
+  if(profile==="sram"&&!localStorage.getItem(settingsKey)){
     document.querySelector('input[name="analysisMode"][value="existing"]').checked=true;
-    fixedAlgorithms.forEach(algorithm=>$("existing"+algorithm.id).checked=algorithm.id==="MarchC");
-  }else if(previousProfile!=="sttmram"){
-    try{selected=new Set(JSON.parse(localStorage.getItem("sttmram-stt-selection"))||descriptors.map(d=>d.id))}catch{selected=new Set(descriptors.map(d=>d.id))}
+    $("existingMarchC").checked=true;
   }
-  $("simProfileNote").textContent=profile==="sram"?"SRAM 基準：SAF、TF、AF、CFst、CFid、CFin。Coupling 採跨相鄰 address、相同 bit；AF 僅 write-alias 子模型。不是完整 SRAM fault 清單，也不涵蓋任意 bit 對。":"STT-MRAM：CFwd、CFst、CFid、CFin 採相鄰 address 的對應 bit；故障觸發行為保留原定義。";
-  $("simMemoryProfile").onchange=()=>{if(pending.size){$("simMemoryProfile").value=simulationProfile;return}applyMemoryProfile($("simMemoryProfile").value);invalidateResults();renderPriority();renderAnalysisMode()};
+  $("simMemoryProfile").onchange=()=>{
+    if(pending.size){$("simMemoryProfile").value=simulationProfile;return}
+    saveSettings();MemoryProfiles.set($("simMemoryProfile").value);
+    const url=new URL(location.href);url.searchParams.set("profile",$("simMemoryProfile").value);location.href=url.href;
+  };
 }
 try{descriptorOverrides=JSON.parse(localStorage.getItem(descriptorStorageKey))||{}}catch{descriptorOverrides={}}
 const descriptorTemplates={
   SAF:`# SA0\nAGR := W1\nSPT := @\nVTM := R1\nRCV := W0\n\n# SA1\nAGR := W0\nSPT := @\nVTM := R0\nRCV := W1`,
   TF:`# TF0to1\nAGR := UTR\nSPT := @\nVTM := R1\nRCV := W0\n\n# TF1to0\nAGR := DTR\nSPT := @\nVTM := R0\nRCV := W1`,
-  RDF:`# RDF0\nAGR := R0\nSPT := @\nVTM := NEXT(R0)\nRCV := W0, W1\n\n# RDF1\nAGR := R1\nSPT := @\nVTM := NEXT(R1)\nRCV := W0, W1`,
+  RDF:`# RDF0\nAGR := R0\nSPT := @\nVTM := SAME(R0)\nRCV := W0, W1\n\n# RDF1\nAGR := R1\nSPT := @\nVTM := SAME(R1)\nRCV := W0, W1`,
   AF:`# AF_ALIAS_W0\nAGR := W0\nSPT := #\nVTM := R1\nRCV := W1\n\n# AF_ALIAS_W1\nAGR := W1\nSPT := #\nVTM := R0\nRCV := W0`,
   CFwd:`# CFwd_UTR_V0\nAGR := UTR\nSPT := *\nVTM := R0\nRCV := W0, W1\n\n# CFwd_UTR_V1\nAGR := UTR\nSPT := *\nVTM := R1\nRCV := W0, W1\n\n# CFwd_DTR_V0\nAGR := DTR\nSPT := *\nVTM := R0\nRCV := W0, W1\n\n# CFwd_DTR_V1\nAGR := DTR\nSPT := *\nVTM := R1\nRCV := W0, W1`,
   CFst:`# CFst_A0_V1\nAGR := R0\nSPT := *\nVTM := R1\nRCV := W0, W1\n\n# CFst_A1_V0\nAGR := R1\nSPT := *\nVTM := R0\nRCV := W0, W1`,
@@ -43,7 +49,7 @@ const descriptorTemplates={
   CFin:`# CFin_UTR\nAGR := UTR\nSPT := *\nVTM := R0, R1\nRCV := W0, W1\n\n# CFin_DTR\nAGR := DTR\nSPT := *\nVTM := R0, R1\nRCV := W0, W1`,
   WDF:`# WDF0\nAGR := NW0\nSPT := @\nVTM := R0\nRCV := W1\n\n# WDF1\nAGR := NW1\nSPT := @\nVTM := R1\nRCV := W0`,
   IRF:`# IRF0\nAGR := R0\nSPT := @\nVTM := R0\nRCV := W0, W1\n\n# IRF1\nAGR := R1\nSPT := @\nVTM := R1\nRCV := W0, W1`,
-  DRF:`# DRF0\nAGR := R0x2\nSPT := @\nVTM := R0\nRCV := W0, W1\n\n# DRF1\nAGR := R1x2\nSPT := @\nVTM := R1\nRCV := W0, W1`,
+  DRF:`# DRDF0\nAGR := R0\nSPT := @\nVTM := NEXT(R0)\nRCV := W0, W1\n\n# DRDF1\nAGR := R1\nSPT := @\nVTM := NEXT(R1)\nRCV := W0, W1`,
   dIRF:`# dIRF0x4\nAGR := R0x4\nSPT := @\nVTM := R0\nRCV := W0, W1\n\n# dIRF1x4\nAGR := R1x4\nSPT := @\nVTM := R1\nRCV := W0, W1`,
   dRDF:`# dRDF0x2\nAGR := R0x2\nSPT := @\nVTM := R0\nRCV := W0, W1\n\n# dRDF1x2\nAGR := R1x2\nSPT := @\nVTM := R1\nRCV := W0, W1`,
   dTF:`# dTF0to1\nAGR := UTR+PRE\nSPT := @\nVTM := R1\nRCV := W0\n\n# dTF1to0\nAGR := DTR+PRE\nSPT := @\nVTM := R0\nRCV := W1`,
@@ -81,10 +87,10 @@ function parseDescriptorSource(source){
   if(!variants.length)throw new Error("至少需要一個 # variant");
   return variants.map(block=>{for(const field of ["AGR","SPT","VTM","RCV"])if(!block.fields[field])throw new Error(`${block.id} 缺少 ${field}`);const suspect=block.fields.SPT.value;if(!["@","*","#"].includes(suspect))throw new Error(`${block.id}：SPT 只能是 @、* 或 #`);const conditions=field=>block.fields[field].value.split(",").map(token=>parseDescriptorCondition(token,block.fields[field].line)).filter(Boolean);const agr=conditions("AGR"),vtm=conditions("VTM"),rcv=conditions("RCV");if(!agr.length||!vtm.length)throw new Error(`${block.id}：AGR 與 VTM 不可為空`);return {id:block.id,suspect,agr,vtm,rcv}});
 }
-function descriptorOverridesPayload(){return simulationProfile==="sram"?FaultEngine.sramBaselineOverrides():descriptorOverrides}
+function descriptorOverridesPayload(){return FaultEngine.profileOverrides(simulationProfile,descriptorOverrides)}
 function activeDescriptor(id){const base=descriptors.find(descriptor=>descriptor.id===id),overrides=descriptorOverridesPayload();return overrides[id]?{...base,...overrides[id]}:base}
-function invalidateResults(){synthesis=null;chosen=null;$("candidateList").innerHTML="";$("selectedSequence").innerHTML='<p class="empty-state">Descriptor 已變更，請重新執行分析。</p>';$("faultChartGrid").innerHTML='<p class="empty-state">Descriptor 已變更，請重新計算 coverage。</p>';$("simulateBtn").disabled=true;$("useBuilderBtn").disabled=true;resetFaultReplay()}
-function openDescriptorEditor(id){editingDescriptorId=id;const descriptor=activeDescriptor(id);$("descriptorEditorTitle").textContent=`${id} · ${descriptor.name}`;$("descriptorSource").value=descriptorOverrides[id]?.sourceText||descriptorTemplates[id]||"";$("descriptorEditor").hidden=false;$("descriptorEditorStatus").textContent=descriptorOverrides[id]?"目前使用自訂 RAMSES descriptor":"目前使用內建 physical fault model；儲存後改用此 RAMSES descriptor";$("descriptorEditor").scrollIntoView({behavior:"smooth",block:"nearest"})}
+function invalidateResults(){synthesis=null;chosen=null;$("coverageOverall").innerHTML="<strong>—</strong><small>尚未計算</small>";$("coverageFoot").innerHTML="";$("searchProgress").hidden=true;$("candidateList").innerHTML="";$("selectedSequence").innerHTML='<p class="empty-state">Descriptor 已變更，請重新執行分析。</p>';$("faultChartGrid").innerHTML='<p class="empty-state">Descriptor 已變更，請重新計算 coverage。</p>';$("simulateBtn").disabled=true;$("useBuilderBtn").disabled=true;resetFaultReplay()}
+function openDescriptorEditor(id){if(simulationProfile==="sram"&&id==="CFst"){setStatus("CFst 為持續 state-coupling 模型，目前文字語法無法等價表達，保留內建模型。","ready");return}editingDescriptorId=id;const descriptor=activeDescriptor(id);$("descriptorEditorTitle").textContent=`${id} · ${descriptor.name}`;$("descriptorSource").value=descriptorOverrides[id]?.sourceText||descriptorTemplates[id]||"";$("descriptorEditor").hidden=false;$("descriptorEditorStatus").textContent=descriptorOverrides[id]?"目前使用自訂 RAMSES descriptor":"目前使用內建 physical fault model；儲存後改用此 RAMSES descriptor";$("descriptorEditor").scrollIntoView({behavior:"smooth",block:"nearest"})}
 function saveDescriptorEditor(){try{const sourceText=$("descriptorSource").value.trim(),ramsesVariants=parseDescriptorSource(sourceText),base=descriptors.find(descriptor=>descriptor.id===editingDescriptorId);descriptorOverrides[editingDescriptorId]={name:base.name,description:base.description,category:base.category,supported:true,sourceText,ramsesVariants};localStorage.setItem(descriptorStorageKey,JSON.stringify(descriptorOverrides));$("descriptorEditorStatus").textContent=`已儲存 ${ramsesVariants.length} 個 variant；下次搜尋會使用新定義`;invalidateResults();renderPriority();updateAutoLimit()}catch(error){$("descriptorEditorStatus").textContent=error.message}}
 function resetDescriptorEditor(){if(!editingDescriptorId)return;delete descriptorOverrides[editingDescriptorId];localStorage.setItem(descriptorStorageKey,JSON.stringify(descriptorOverrides));$("descriptorSource").value=descriptorTemplates[editingDescriptorId]||"";$("descriptorEditorStatus").textContent="已還原內建 physical fault model";invalidateResults();renderPriority();updateAutoLimit()}
 const marchElement=(direction,operations)=>({direction,operations:operations.map(([kind,pattern])=>({kind,pattern}))});
@@ -96,12 +102,12 @@ const fixedAlgorithms=[
 ];
 function selectedFixedAlgorithms(){return fixedAlgorithms.filter(algorithm=>$("existing"+algorithm.id).checked).map(algorithm=>({...algorithm,sequence:algorithm.sequence.map(element=>({direction:element.direction,operations:element.operations.map(operation=>({...operation}))}))}))}
 function setStatus(text,state="ready"){$("workerStatus").className=`worker-status ${state}`;$('workerStatus').querySelector("span").textContent=text}
-function saveSettings(){localStorage.setItem("sttmram-simulator-settings",JSON.stringify({depth:+$("simDepth").value,width:+$("simWidth").value,budget:+$("simBudget").value,attempts:+$("simAttempts").value,beamLimitSchema:1,prioritySchema:4,priority,selected:[...selected],analysisMode,existing:Object.fromEntries(fixedAlgorithms.map(algorithm=>[algorithm.id,{selected:$("existing"+algorithm.id).checked}]))}))}
+function saveSettings(){localStorage.setItem(settingsKey,JSON.stringify({depth:+$("simDepth").value,width:+$("simWidth").value,budget:+$("simBudget").value,attempts:+$("simAttempts").value,beamLimitSchema:1,prioritySchema:4,priority,selected:[...selected],analysisMode,existing:Object.fromEntries(fixedAlgorithms.map(algorithm=>[algorithm.id,{selected:$("existing"+algorithm.id).checked}]))}))}
 function moveConditionalFaultsLast(ids){const tail=["RTF","TRDF","TWF","SWF"];return [...ids.filter(id=>!tail.includes(id)),...tail.filter(id=>ids.includes(id))]}
-function loadSettings(){try{const s=JSON.parse(localStorage.getItem("sttmram-simulator-settings"));if(!s)return;const schema=Number(s.prioritySchema||0);if(schema<4&&(!s.attempts||Number(s.attempts)===60))s.attempts=200;$("simDepth").value=s.depth||256;$("simWidth").value=s.width||32;$("simBudget").value=s.budget||12;$("simAttempts").value=s.attempts||200;analysisMode=s.analysisMode==="existing"?"existing":"search";document.querySelector(`input[name="analysisMode"][value="${analysisMode}"]`).checked=true;fixedAlgorithms.forEach(algorithm=>{const saved=s.existing?.[algorithm.id];if(saved)$("existing"+algorithm.id).checked=Boolean(saved.selected)});const previousPriority=Array.isArray(s.priority)?s.priority:[];if(previousPriority.length)priority=[...previousPriority.filter(id=>descriptors.some(d=>d.id===id)),...descriptors.map(d=>d.id).filter(id=>!previousPriority.includes(id))];if(schema<3)priority=moveConditionalFaultsLast(priority);if(Array.isArray(s.selected)){selected=new Set(s.selected);descriptors.filter(d=>!previousPriority.includes(d.id)).forEach(d=>selected.add(d.id))}delete s.relation;s.prioritySchema=4;s.priority=priority;s.selected=[...selected];localStorage.setItem("sttmram-simulator-settings",JSON.stringify(s))}catch{}}
+function loadSettings(){try{const s=JSON.parse(localStorage.getItem(settingsKey));if(!s)return;const schema=Number(s.prioritySchema||0);if(schema<4&&(!s.attempts||Number(s.attempts)===60))s.attempts=200;$("simDepth").value=s.depth||256;$("simWidth").value=s.width||32;$("simBudget").value=s.budget||12;$("simAttempts").value=s.attempts||200;analysisMode=s.analysisMode==="existing"?"existing":"search";document.querySelector(`input[name="analysisMode"][value="${analysisMode}"]`).checked=true;fixedAlgorithms.forEach(algorithm=>{const saved=s.existing?.[algorithm.id];if(saved)$("existing"+algorithm.id).checked=Boolean(saved.selected)});const previousPriority=Array.isArray(s.priority)?s.priority:[];if(previousPriority.length)priority=[...previousPriority.filter(id=>profileConfig.faults.includes(id)),...profileConfig.faults.filter(id=>!previousPriority.includes(id))];if(schema<3)priority=moveConditionalFaultsLast(priority);if(Array.isArray(s.selected)){selected=new Set(s.selected);profileConfig.defaults.filter(id=>!previousPriority.includes(id)).forEach(id=>selected.add(id))}delete s.relation;s.prioritySchema=4;s.priority=priority;s.selected=[...selected];localStorage.setItem(settingsKey,JSON.stringify(s))}catch{}}
 function renderAnalysisMode(){
   // Migrate the previously saved 200-candidate setting once; preserve later edits.
-  try{if(JSON.parse(localStorage.getItem("sttmram-simulator-settings"))?.beamLimitSchema!==1)$("simAttempts").value=16}catch{$("simAttempts").value=16}
+  try{if(JSON.parse(localStorage.getItem(settingsKey))?.beamLimitSchema!==1)$("simAttempts").value=16}catch{$("simAttempts").value=16}
   analysisMode=document.querySelector('input[name="analysisMode"]:checked')?.value||"search";$("searchModePanel").hidden=analysisMode!=="search";$("existingModePanel").hidden=analysisMode!=="existing";$("searchBtn").textContent=analysisMode==="search"?"搜尋最快 March":"分析已開發的 March 演算法";$("candidateMeta").textContent=analysisMode==="search"?"尚未搜尋":"尚未分析";saveSettings()
 }
 function descriptorInstances(d,depth,width,relation){
@@ -120,10 +126,10 @@ function updateAutoLimit(){
   return largest.count;
 }
 function renderPriority(){
-  if(!profileInitialized){profileInitialized=true;if(!localStorage.getItem("sttmram-stt-selection"))localStorage.setItem("sttmram-stt-selection",JSON.stringify([...selected]));applyMemoryProfile(simulationProfile)}
-  $("faultPriorityList").innerHTML=priority.map((id,index)=>{const d=activeDescriptor(id),category=d.category==="dynamic"?"Dynamic":"Static",custom=Boolean(descriptorOverrides[id]);return `<article class="priority-item ${selected.has(id)?"selected":""} ${custom?"custom-descriptor":""}" data-priority-item="${id}"><label><input type="checkbox" data-fault="${id}" ${selected.has(id)?"checked":""}><span><strong>${esc(id)} · ${esc(d.name)}${custom?' <i>自訂</i>':''}</strong><small>${category} · ${esc(d.description)}</small></span></label><div><button type="button" class="descriptor-edit-button" data-edit-descriptor="${id}" aria-label="編輯 ${id} descriptor" title="編輯 AGR／SPT／VTM／RCV">✎</button><button type="button" class="drag-handle" data-drag-id="${id}" aria-label="拖曳 ${id} 改變優先序" title="拖曳改變順序">⠿</button><button data-move="up" data-id="${id}" ${index===0?"disabled":""} aria-label="提高 ${id} 優先序">↑</button><button data-move="down" data-id="${id}" ${index===priority.length-1?"disabled":""} aria-label="降低 ${id} 優先序">↓</button></div></article>`}).join("");
-  $("faultPriorityList").querySelectorAll("input").forEach(input=>{input.disabled=simulationProfile==="sram"&&!FaultEngine.sramFaults.includes(input.dataset.fault);input.onchange=()=>{input.checked?selected.add(input.dataset.fault):selected.delete(input.dataset.fault);saveSettings();renderPriority()}});
-  $("faultPriorityList").querySelectorAll(".descriptor-edit-button").forEach(button=>button.disabled=simulationProfile==="sram");
+  if(!profileInitialized){profileInitialized=true;priority=priority.filter(id=>profileConfig.faults.includes(id));selected=new Set([...selected].filter(id=>profileConfig.faults.includes(id)));applyMemoryProfile(simulationProfile)}
+  $("faultPriorityList").innerHTML=priority.map((id,index)=>{const d=activeDescriptor(id),category=d.category==="dynamic"?"Dynamic":"Static",custom=Boolean(descriptorOverrides[id]);return `<article class="priority-item ${selected.has(id)?"selected":""} ${custom?"custom-descriptor":""}" data-priority-item="${id}"><label><input type="checkbox" data-fault="${id}" ${selected.has(id)?"checked":""}><span><strong>${esc(id)} · ${esc(d.name)}${custom?' <i>自訂</i>':''}</strong><small>${esc(FaultEngine.profileGroup(simulationProfile,id))} · ${category} · ${esc(d.description)}</small></span></label><div><button type="button" class="descriptor-edit-button" data-edit-descriptor="${id}" aria-label="編輯 ${id} descriptor" title="編輯 AGR／SPT／VTM／RCV">✎</button><button type="button" class="drag-handle" data-drag-id="${id}" aria-label="拖曳 ${id} 改變優先序" title="拖曳改變順序">⠿</button><button data-move="up" data-id="${id}" ${index===0?"disabled":""} aria-label="提高 ${id} 優先序">↑</button><button data-move="down" data-id="${id}" ${index===priority.length-1?"disabled":""} aria-label="降低 ${id} 優先序">↓</button></div></article>`}).join("");
+  $("faultPriorityList").querySelectorAll("input").forEach(input=>{input.onchange=()=>{input.checked?selected.add(input.dataset.fault):selected.delete(input.dataset.fault);saveSettings();renderPriority()}});
+  $("faultPriorityList").querySelectorAll(".descriptor-edit-button").forEach(button=>{button.disabled=simulationProfile==="sram"&&button.dataset.editDescriptor==="CFst";if(button.disabled)button.title="CFst 使用內建持續 state-coupling 模型，文字語法尚不支援"});
   $("faultPriorityList").querySelectorAll("button[data-edit-descriptor]").forEach(button=>button.onclick=()=>openDescriptorEditor(button.dataset.editDescriptor));
   $("faultPriorityList").querySelectorAll("button[data-move]").forEach(button=>button.onclick=()=>{const i=priority.indexOf(button.dataset.id),j=button.dataset.move==="up"?i-1:i+1;[priority[i],priority[j]]=[priority[j],priority[i]];saveSettings();renderPriority()});
   let draggedId=null;
@@ -189,7 +195,7 @@ async function search(){
     const coverageTarget=$("simCoverageTarget").valueAsNumber;
     const coverageTargets=FaultEngine.parseCoverageTargets($("simCoverageOverrides").value);
     const operationCosts={read:$("simReadCost").valueAsNumber,write:$("simWriteCost").valueAsNumber};
-    const seeds=fixedAlgorithms.map(algorithm=>algorithm.sequence);
+    const seeds=fixedAlgorithms.filter(a=>simulationProfile!=="sram"||a.id==="MarchC").map(algorithm=>algorithm.sequence);
     searchingNew=true;$("searchProgressLog").innerHTML="";
     renderSearchProgress({stage:"preparing",n:0,maxN:c.budget,frontierLimit:c.attempts,evaluatedCandidates:0,verifiedCandidates:0,elapsedSeconds:0});
     setBusy(true,`搜尋最多 ${c.budget}N，並驗證完整 memory geometry…`);
@@ -229,10 +235,11 @@ function witnessText(w){return w?`${w.element} / ${w.operation} @ A${w.address},
 function renderFaultCards(result){
   const colors={SAF:"#78a6d0",TF:"#8ab6a2",SWF:"#b7a36c",RDF:"#c99873",AF:"#9cb0c4",TRDF:"#8d98a3",CFwd:"#d29a9a",CFst:"#c69db7",CFid:"#b99191",CFin:"#a888ba",WDF:"#c47f88",TWF:"#9b8f9d",IRF:"#a996ce",RTF:"#c3ad6e",DRF:"#d7a17d",dIRF:"#7fb7bc",dRDF:"#69a5b5",dTF:"#82a7d1"};
   $("faultChartGrid").innerHTML=`<div class="vertical-chart"><div class="vertical-axis"><span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span></div><div class="vertical-plot" style="--fault-count:${result.models.length}">${result.models.map(m=>{const value=m.coverage==null?null:Number(m.coverage),color=colors[m.id]||"#7899b7";return `<div class="vertical-column ${value==null?"na":""}" style="--fault-color:${color}" title="${esc(m.description)}"><strong>${value==null?"N/A":`${value.toFixed(1)}%`}</strong><div class="vertical-bar" role="img" aria-label="${esc(m.id)} coverage ${value==null?"N/A":value+"%"}"><span style="height:${value==null?100:Math.max(0,Math.min(100,value))}%"></span></div><b>${esc(m.id)}</b><small>${value==null?"N/A":`${fmt(m.detected)}/${fmt(m.injected)}`}</small></div>`}).join("")}</div></div>`;
-  const s=result.summary;$("coverageOverall").innerHTML=`<strong>${s.weightedCoverage==null?"—":`${s.weightedCoverage.toFixed(2)}%`}</strong><small>full-geometry instance coverage</small>`;$("coverageFoot").innerHTML=`<span>${result.memory.depth} × ${result.memory.dataWidth}</span><span>${fmt(s.detected)} / ${fmt(s.injected)} detected</span><span>${result.elapsedSeconds.toFixed(3)} s</span><span>${s.executableModels} executable · ${s.unsupportedModels} N/A</span>`;
+  const s=result.summary;$("coverageOverall").innerHTML=`<strong>${s.weightedCoverage==null?"—":`${s.weightedCoverage.toFixed(2)}%`}</strong><small>${esc(profileConfig.name)} instance coverage</small>`;$("coverageFoot").innerHTML=`<span>${result.memory.depth} × ${result.memory.dataWidth}</span><span>${fmt(s.detected)} / ${fmt(s.injected)} detected</span><span>${result.elapsedSeconds.toFixed(3)} s</span><span>${s.executableModels} executable · ${s.unsupportedModels} N/A</span>`;
 }
 async function simulate(auto=false){try{const c=validate();setBusy(true,`正在 ${c.depth} × ${c.width} geometry 注入 fault instances…`);const result=await callWorker("simulate",{memory:{depth:c.depth,dataWidth:c.width},algorithm:chosen.name,operationComplexity:`${chosen.usedN}N`,sequence:chosen.elements,faults:c.faults,couplingRelation:c.relation,maxInstances:c.limit,descriptorOverrides:descriptorOverridesPayload()});renderFaultCards(result);setStatus(`搜尋與完整模擬完成：${fmt(result.summary.detected)} / ${fmt(result.summary.injected)} instances detected`,"done");if(!auto)$("faultChartGrid").scrollIntoView({behavior:"smooth",block:"start"})}catch(error){setStatus(error.message,"error");if(auto)throw error}finally{setBusy(false,"")}}
 
+if(simulationProfile==="sram")descriptorTemplates.dIRF=descriptorTemplates.dIRF.replaceAll("x4","x2");
 const replayBit=(pattern,bitIndex)=>{const value=String(pattern||"0");return value==="0"||value==="00"?0:value==="1"||value==="11"?1:value==="01"?(bitIndex&1):1-(bitIndex&1)};
 function replayConditionText(condition){
   let value=String(condition.flag||"*").toUpperCase();
@@ -446,8 +453,8 @@ function playFaultReplay(){
 function useInBuilder(){
   if(!chosen)return;
   const {result,...sequence}=chosen;
-  localStorage.setItem("sttmram-custom-march",JSON.stringify(sequence));
+  MemoryProfiles.write("custom-march",simulationProfile,{...sequence,profile:simulationProfile});
   localStorage.setItem("sttmram-custom-march-enabled","true");
-  location.href="index.html?custom=1";
+  location.href=`index.html?custom=1&profile=${simulationProfile}`;
 }
-loadSettings();renderPriority();renderAnalysisMode();resetFaultReplay();$("searchBtn").onclick=search;$("simulateBtn").onclick=simulate;$("useBuilderBtn").onclick=useInBuilder;$("descriptorSaveBtn").onclick=saveDescriptorEditor;$("descriptorResetBtn").onclick=resetDescriptorEditor;$("descriptorCloseBtn").onclick=()=>{$("descriptorEditor").hidden=true};$("animationFault").onchange=populateReplayVariants;$("animationVariant").onchange=buildSelectedReplay;$("animationPlay").onclick=playFaultReplay;$("animationPrev").onclick=()=>{stopFaultReplay();faultOverviewTick=Math.max(0,faultOverviewTick-1);faultReplay.index=Math.min(faultOverviewTick,faultReplay.frames.length-1);renderFaultReplayFrame()};$("animationNext").onclick=()=>{stopFaultReplay();const maxTicks=Math.max(faultReplay.frames.length,...Object.values(faultOverviewReplays).map(replay=>replay.frames.length),1);faultOverviewTick=Math.min(maxTicks-1,faultOverviewTick+1);faultReplay.index=Math.min(faultOverviewTick,faultReplay.frames.length-1);renderFaultReplayFrame()};[$("simDepth"),$("simWidth")].forEach(x=>x.addEventListener("input",updateAutoLimit));document.querySelectorAll('input[name="analysisMode"]').forEach(input=>input.addEventListener("change",()=>{synthesis=null;chosen=null;$("candidateList").innerHTML="";$("selectedSequence").innerHTML='<p class="empty-state">執行分析後，這裡會顯示完整執行序列。</p>';$("faultChartGrid").innerHTML='<p class="empty-state">執行分析後，coverage 會顯示在這裡。</p>';$("simulateBtn").disabled=true;$("useBuilderBtn").disabled=true;resetFaultReplay();renderAnalysisMode()}));document.querySelectorAll("input,select").forEach(x=>x.addEventListener("change",()=>{updateAutoLimit();saveSettings()}));
+loadSettings();renderPriority();renderAnalysisMode();resetFaultReplay();$("searchBtn").onclick=search;$("simulateBtn").onclick=simulate;$("useBuilderBtn").onclick=useInBuilder;$("descriptorSaveBtn").onclick=saveDescriptorEditor;$("descriptorResetBtn").onclick=resetDescriptorEditor;$("descriptorCloseBtn").onclick=()=>{$("descriptorEditor").hidden=true};$("animationFault").onchange=populateReplayVariants;$("animationVariant").onchange=buildSelectedReplay;$("animationPlay").onclick=playFaultReplay;$("animationPrev").onclick=()=>{stopFaultReplay();faultOverviewTick=Math.max(0,faultOverviewTick-1);faultReplay.index=Math.min(faultOverviewTick,faultReplay.frames.length-1);renderFaultReplayFrame()};$("animationNext").onclick=()=>{stopFaultReplay();const maxTicks=Math.max(faultReplay.frames.length,...Object.values(faultOverviewReplays).map(replay=>replay.frames.length),1);faultOverviewTick=Math.min(maxTicks-1,faultOverviewTick+1);faultReplay.index=Math.min(faultOverviewTick,faultReplay.frames.length-1);renderFaultReplayFrame()};[$("simDepth"),$("simWidth")].forEach(x=>x.addEventListener("input",updateAutoLimit));document.querySelectorAll('input[name="analysisMode"]').forEach(input=>input.addEventListener("change",()=>{synthesis=null;chosen=null;$("coverageOverall").innerHTML="<strong>—</strong><small>尚未計算</small>";$("coverageFoot").innerHTML="";$("searchProgress").hidden=true;$("candidateList").innerHTML="";$("selectedSequence").innerHTML='<p class="empty-state">執行分析後，這裡會顯示完整執行序列。</p>';$("faultChartGrid").innerHTML='<p class="empty-state">執行分析後，coverage 會顯示在這裡。</p>';$("simulateBtn").disabled=true;$("useBuilderBtn").disabled=true;resetFaultReplay();renderAnalysisMode()}));document.querySelectorAll("input,select").forEach(x=>x.addEventListener("change",()=>{updateAutoLimit();saveSettings()}));

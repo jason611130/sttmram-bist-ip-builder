@@ -1,19 +1,24 @@
 const $ = (id) => document.getElementById(id);
+let bistProfile=MemoryProfiles.current();
+const bistProfileConfig=FaultEngine.memoryProfiles[bistProfile];
+const bistSettingsKey=MemoryProfiles.key("simulator-settings",bistProfile);
+const bistConfigKey=MemoryProfiles.key("bist-config",bistProfile);
+const bistDescriptorKey=MemoryProfiles.key("descriptor-overrides",bistProfile);
 const ids = ["depth","dataWidth","addrWidth","autoAddr","algoWom26","algoDirf14","algoMarchC","algoMarchCM","repeatWom26","repeatDirf14","repeatMarchC","repeatMarchCM","paperLiteral","optimizeSequence","synthBudget","synthAttempts","enableCustomMarch","readLatency","writeLatency","useReady"];
 const defaults = {depth:256,dataWidth:32,addrWidth:8,autoAddr:true,algoWom26:true,algoDirf14:false,algoMarchC:false,algoMarchCM:false,repeatWom26:1,repeatDirf14:1,repeatMarchC:1,repeatMarchCM:1,paperLiteral:false,optimizeSequence:true,synthBudget:12,synthAttempts:200,enableCustomMarch:false,readLatency:1,writeLatency:1,useReady:false};
 let files = {}, activeFile = "core", selectedFaultId = null, faultCardHtmlById = {};
 let activeFaultCoverageKey = "", activeFaultCoverageLabel = "";
 let faultDescriptors = [], selectedDescriptorIds = new Set(), faultPriority = [], simulationResult = null, engineOnline = false;
 let synthesisResult = null, customMarch = null;
-try{customMarch=JSON.parse(localStorage.getItem("sttmram-custom-march"))||null}catch{customMarch=null}
-let browserDescriptorOverrides={};try{browserDescriptorOverrides=JSON.parse(localStorage.getItem("sttmram-ramses-descriptor-overrides-v1"))||{}}catch{browserDescriptorOverrides={}}
-let bistBrowserPriority=FaultEngine.descriptors.map(d=>d.id),bistBrowserSelected=new Set(bistBrowserPriority),bistBrowserRequestId=0;
-const bistBrowserPending=new Map(),bistBrowserWorker=new Worker("fault-worker.js?v=2.38.0");
-bistBrowserWorker.onmessage=({data})=>{const pending=bistBrowserPending.get(data.id);if(!pending)return;bistBrowserPending.delete(data.id);data.ok?pending.resolve(data.result):pending.reject(new Error(data.error))};
+try{customMarch=MemoryProfiles.read("custom-march",bistProfile)||null}catch{customMarch=null}
+let browserDescriptorOverrides={};try{browserDescriptorOverrides=JSON.parse(localStorage.getItem(bistDescriptorKey))||{}}catch{browserDescriptorOverrides={}}
+let bistBrowserPriority=moveConditionalFaultsLast([...bistProfileConfig.faults]),bistBrowserSelected=new Set(bistProfileConfig.defaults),bistBrowserRequestId=0;
+const bistBrowserPending=new Map(),bistBrowserWorker=new Worker("fault-worker.js?v=2.39.0");
+bistBrowserWorker.onmessage=({data})=>{const pending=bistBrowserPending.get(data.id);if(!pending)return;if(data.event==="progress")return;bistBrowserPending.delete(data.id);data.ok?pending.resolve(data.result):pending.reject(new Error(data.error))};
 bistBrowserWorker.onerror=error=>setBistBrowserStatus(`Worker 錯誤：${error.message}`,"error");
-function callBistBrowserWorker(type,payload){return new Promise((resolve,reject)=>{const id=++bistBrowserRequestId;bistBrowserPending.set(id,{resolve,reject});bistBrowserWorker.postMessage({id,type,payload})})}
+function callBistBrowserWorker(type,payload){return new Promise((resolve,reject)=>{const id=++bistBrowserRequestId;bistBrowserPending.set(id,{resolve,reject});bistBrowserWorker.postMessage({id,type,payload:{...payload,profile:bistProfile}})})}
 
-const faultUniverse = [
+let faultUniverse = [
   {id:"SAF",name:"Stuck-at fault",type:"Static",description:"Cell 永久固定為 0 或 1，任何 write 都無法改變其狀態。",roles:["VTM"],relation:"single",supported:true},
   {id:"TF",name:"Transition fault",type:"Static",description:"Cell 的 0→1 或 1→0 寫入轉換永久失敗。",roles:["VTM"],relation:"single",supported:true},
   {id:"SWF",name:"Slow write fault",type:"Static · Timed",description:"Cell switching time 超過指定 write pulse；需 at-speed／short-pulse write。",roles:["VTM"],relation:"single",supported:false},
@@ -38,21 +43,21 @@ function moveConditionalFaultsLast(ids){const tail=["RTF","TRDF","TWF","SWF"];re
 
 function loadBistBrowserSettings(){
   try{
-    const saved=JSON.parse(localStorage.getItem("sttmram-simulator-settings"));if(!saved)return;
+    const saved=JSON.parse(localStorage.getItem(bistSettingsKey));if(!saved)return;
     const schema=Number(saved.prioritySchema||0);if(schema<4&&(!saved.attempts||Number(saved.attempts)===60))saved.attempts=200;
     const previousPriority=Array.isArray(saved.priority)?saved.priority:[];
-    if(previousPriority.length)bistBrowserPriority=[...previousPriority.filter(id=>FaultEngine.descriptors.some(d=>d.id===id)),...FaultEngine.descriptors.map(d=>d.id).filter(id=>!previousPriority.includes(id))];
+    if(previousPriority.length)bistBrowserPriority=[...previousPriority.filter(id=>bistProfileConfig.faults.includes(id)),...bistProfileConfig.faults.filter(id=>!previousPriority.includes(id))];
     if(schema<3)bistBrowserPriority=moveConditionalFaultsLast(bistBrowserPriority);
-    if(Array.isArray(saved.selected)){bistBrowserSelected=new Set(saved.selected);FaultEngine.descriptors.filter(d=>!previousPriority.includes(d.id)).forEach(d=>bistBrowserSelected.add(d.id))}
+    if(Array.isArray(saved.selected)){bistBrowserSelected=new Set(saved.selected);bistProfileConfig.defaults.filter(id=>!previousPriority.includes(id)).forEach(id=>bistBrowserSelected.add(id))}
     if(saved.budget)$("bistBrowserBudget").value=saved.budget;
     if(saved.attempts)$("bistBrowserAttempts").value=saved.attempts;
-    delete saved.relation;Object.assign(saved,{prioritySchema:4,priority:bistBrowserPriority,selected:[...bistBrowserSelected]});localStorage.setItem("sttmram-simulator-settings",JSON.stringify(saved));
+    delete saved.relation;Object.assign(saved,{prioritySchema:4,priority:bistBrowserPriority,selected:[...bistBrowserSelected]});localStorage.setItem(bistSettingsKey,JSON.stringify(saved));
   }catch{}
 }
 function saveBistBrowserSettings(){
-  let saved={};try{saved=JSON.parse(localStorage.getItem("sttmram-simulator-settings"))||{}}catch{}
+  let saved={};try{saved=JSON.parse(localStorage.getItem(bistSettingsKey))||{}}catch{}
   Object.assign(saved,{budget:+$("bistBrowserBudget").value,attempts:+$("bistBrowserAttempts").value,prioritySchema:4,priority:bistBrowserPriority,selected:[...bistBrowserSelected]});delete saved.relation;
-  localStorage.setItem("sttmram-simulator-settings",JSON.stringify(saved));
+  localStorage.setItem(bistSettingsKey,JSON.stringify(saved));
 }
 function bistDescriptorInstances(d,depth,width,relation){
   if(!d.supported||d.required_operation&&!d.ramsesVariants)return 0;
@@ -61,7 +66,7 @@ function bistDescriptorInstances(d,depth,width,relation){
   return maps*(d.ramsesVariants?.length||d.variants?.length||1);
 }
 function updateBistBrowserLimit(c=readConfig()){
-  const relation="same_word_adjacent",counts=bistBrowserPriority.filter(id=>bistBrowserSelected.has(id)).map(id=>{const base=FaultEngine.descriptors.find(x=>x.id===id),d=browserDescriptorOverrides[id]?{...base,...browserDescriptorOverrides[id]}:base;return {id,count:bistDescriptorInstances(d,c.depth,c.dataWidth,relation)}});
+  const relation="adjacent_address",counts=bistBrowserPriority.filter(id=>bistBrowserSelected.has(id)).map(id=>{const d=FaultEngine.profileDescriptors(bistProfile,browserDescriptorOverrides).find(x=>x.id===id);return {id,count:bistDescriptorInstances(d,c.depth,c.dataWidth,relation)}});
   const largest=counts.reduce((best,x)=>x.count>best.count?x:best,{id:"—",count:1});
   $("bistBrowserLimit").value=largest.count;
   $("bistBrowserLimitNote").textContent=`${largest.id} 最大需求；依 ${c.depth.toLocaleString()} × ${c.dataWidth.toLocaleString()} 自動計算`;
@@ -69,7 +74,7 @@ function updateBistBrowserLimit(c=readConfig()){
 }
 function renderBistBrowserPriority(){
   const list=$("bistFaultPriorityList");
-  list.innerHTML=bistBrowserPriority.map((id,index)=>{const d=FaultEngine.descriptors.find(x=>x.id===id),category=d.category==="dynamic"?"Dynamic":"Static";return `<article class="priority-item ${bistBrowserSelected.has(id)?"selected":""}" data-bist-priority-item="${id}"><label><input type="checkbox" data-bist-fault="${id}" ${bistBrowserSelected.has(id)?"checked":""}><span><strong>${escapeHtml(id)} · ${escapeHtml(d.name)}</strong><small>${category} · ${escapeHtml(d.description)}</small></span></label><div><button type="button" class="drag-handle" data-bist-drag="${id}" aria-label="拖曳 ${id} 改變優先序">⠿</button><button type="button" data-bist-move="up" data-id="${id}" ${index===0?"disabled":""}>↑</button><button type="button" data-bist-move="down" data-id="${id}" ${index===bistBrowserPriority.length-1?"disabled":""}>↓</button></div></article>`}).join("");
+  list.innerHTML=bistBrowserPriority.map((id,index)=>{const d=FaultEngine.profileDescriptors(bistProfile,browserDescriptorOverrides).find(x=>x.id===id),category=d.category==="dynamic"?"Dynamic":"Static";return `<article class="priority-item ${bistBrowserSelected.has(id)?"selected":""}" data-bist-priority-item="${id}"><label><input type="checkbox" data-bist-fault="${id}" ${bistBrowserSelected.has(id)?"checked":""}><span><strong>${escapeHtml(id)} · ${escapeHtml(d.name)}</strong><small>${escapeHtml(FaultEngine.profileGroup(bistProfile,id))} · ${category} · ${escapeHtml(d.description)}</small></span></label><div><button type="button" class="drag-handle" data-bist-drag="${id}" aria-label="拖曳 ${id} 改變優先序">⠿</button><button type="button" data-bist-move="up" data-id="${id}" ${index===0?"disabled":""}>↑</button><button type="button" data-bist-move="down" data-id="${id}" ${index===bistBrowserPriority.length-1?"disabled":""}>↓</button></div></article>`}).join("");
   list.querySelectorAll("input[data-bist-fault]").forEach(input=>input.onchange=()=>{input.checked?bistBrowserSelected.add(input.dataset.bistFault):bistBrowserSelected.delete(input.dataset.bistFault);saveBistBrowserSettings();renderBistBrowserPriority()});
   list.querySelectorAll("button[data-bist-move]").forEach(button=>button.onclick=()=>{const i=bistBrowserPriority.indexOf(button.dataset.id),j=button.dataset.bistMove==="up"?i-1:i+1;[bistBrowserPriority[i],bistBrowserPriority[j]]=[bistBrowserPriority[j],bistBrowserPriority[i]];saveBistBrowserSettings();renderBistBrowserPriority()});
   let dragged=null;
@@ -117,7 +122,7 @@ function selectedAlgorithms(c){
     {d:0,o:[["w","0"]]},{d:0,o:[["r","0"],["w","1"],["r","1"],["r","1"],["r","1"],["r","1"]]},
     {d:1,o:[["r","1"],["w","0"],["r","0"],["r","0"],["r","0"],["r","0"]]},{d:1,o:[["r","0"]]}
   ]},c.repeatDirf14));
-  if(c.algoMarchC) list.push(repeatedMethod({id:"marchc",baseName:"March C− 10N",baseShort:"March C−",count:10,faults:["SAF","TF"],deterministic:true,kind:"digital",elements:[
+  if(c.algoMarchC) list.push(repeatedMethod({id:"marchc",baseName:"March C− 10N",baseShort:"March C−",count:10,faults:bistProfile==="sram"?[...FaultEngine.sramFaults]:["SAF","TF"],deterministic:true,kind:"digital",elements:[
     {d:0,o:[["w","0"]]},{d:0,o:[["r","0"],["w","1"]]},{d:0,o:[["r","1"],["w","0"]]},
     {d:1,o:[["r","0"],["w","1"]]},{d:1,o:[["r","1"],["w","0"]]},{d:0,o:[["r","0"]]}
   ]},c.repeatMarchC));
@@ -194,7 +199,7 @@ function decoderCases(a,opWidth){
 function genCore(c,a){
 const elemWidth=Math.max(1,Math.ceil(Math.log2(Math.max(1,a.elements.length))));
 const opWidth=Math.max(4,Math.ceil(Math.log2(1+Math.max(0,...a.elements.map(element=>element.o.length)))));
-return `// Generated by STT-MRAM BIST IP Builder
+return `// Generated by ${bistProfileConfig.name} BIST IP Builder
 // Algorithm: ${a.name}; nominal complexity: ${a.count}N
 // Language: Verilog-2001
 // BIST is a standalone controller. mem_* control pins are OUTPUTS.
@@ -367,7 +372,7 @@ module tb_sttmram_bist;
 endmodule
 `}
 
-function guide(c,a){return `STT-MRAM BIST 整合說明
+function guide(c,a){return `${bistProfileConfig.name} BIST 整合說明
 =======================
 
 選用方法：${a.methods.map(x=>x.name).join("、")}
@@ -516,7 +521,7 @@ async function runLocalSimulation(){
   if(!selectedDescriptorIds.size){$("simulationMessage").textContent="請至少選擇一個 Fault Descriptor。";$("simulationMessage").className="simulation-message error";return}
   const button=$("simulationRunBtn");button.disabled=true;button.textContent="本機計算中…";
   $("simulationMessage").textContent="正在產生 instances 並逐一比較 golden / faulty output…";$("simulationMessage").className="simulation-message running";
-  const payload={memory:{depth:c.depth,dataWidth:c.dataWidth},algorithm:a.name,operationComplexity:`${a.count}N`,faults:faultPriority.filter(id=>selectedDescriptorIds.has(id)),couplingRelation:"same_word_adjacent",maxInstances:Number($("maxInstances").value),sequence:a.elements.map(e=>({direction:e.d?"down":"up",operations:e.o.map(op=>({kind:op[0],pattern:op[1]}))}))};
+  const payload={memory:{depth:c.depth,dataWidth:c.dataWidth},algorithm:a.name,operationComplexity:`${a.count}N`,faults:faultPriority.filter(id=>selectedDescriptorIds.has(id)),couplingRelation:"adjacent_address",maxInstances:Number($("maxInstances").value),sequence:a.elements.map(e=>({direction:e.d?"down":"up",operations:e.o.map(op=>({kind:op[0],pattern:op[1]}))}))};
   try{
     const response=await fetch("/api/simulate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
     const result=await response.json();if(!response.ok)throw new Error(result.error||"Simulation failed");
@@ -556,7 +561,7 @@ async function runSynthesis(){
 function useSynthesisCandidate(index){
   const candidate=synthesisResult?.candidates?.[index];if(!candidate)return;
   customMarch={...candidate,name:`TAGS March ${candidate.usedN}N（自動搜尋）`};
-  localStorage.setItem("sttmram-custom-march",JSON.stringify(customMarch));
+  MemoryProfiles.write("custom-march",bistProfile,{...customMarch,profile:bistProfile});
   $("enableCustomMarch").disabled=false;$("enableCustomMarch").checked=true;
   $("customMarchStatus").textContent=`已選定 ${customMarch.name} · score ${Number(customMarch.score).toFixed(1)}`;
   renderSynthesisResults();render();
@@ -566,7 +571,7 @@ function setBistBrowserStatus(message,state="ready"){$("bistBrowserStatus").clas
 function renderBistBrowserCoverage(result,candidate){
   const colors={SAF:"#78a6d0",TF:"#8ab6a2",SWF:"#b7a36c",RDF:"#c99873",AF:"#9cb0c4",TRDF:"#8d98a3",CFwd:"#d29a9a",CFst:"#c69db7",CFid:"#b99191",CFin:"#a888ba",WDF:"#c47f88",TWF:"#9b8f9d",IRF:"#a996ce",RTF:"#c3ad6e",DRF:"#d7a17d",dIRF:"#7fb7bc",dRDF:"#69a5b5",dTF:"#82a7d1"};
   $("bistBrowserChart").innerHTML=`<div class="vertical-chart"><div class="vertical-axis"><span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span></div><div class="vertical-plot" style="--fault-count:${result.models.length}">${result.models.map(m=>{const value=m.coverage==null?null:Number(m.coverage),color=colors[m.id]||"#7899b7";return `<div class="vertical-column ${value==null?"na":""}" style="--fault-color:${color}" title="${escapeHtml(m.description)}"><strong>${value==null?"N/A":`${value.toFixed(1)}%`}</strong><div class="vertical-bar"><span style="height:${value==null?100:Math.max(0,Math.min(100,value))}%"></span></div><b>${escapeHtml(m.id)}</b><small>${value==null?"N/A":`${Number(m.detected).toLocaleString()}/${Number(m.injected).toLocaleString()}`}</small></div>`}).join("")}</div></div>`;
-  const summary=result.summary;$("bistBrowserOverall").innerHTML=`<strong>${summary.weightedCoverage==null?"—":`${Number(summary.weightedCoverage).toFixed(2)}%`}</strong><small>full-geometry instance coverage</small>`;
+  const summary=result.summary;$("bistBrowserOverall").innerHTML=`<strong>${summary.weightedCoverage==null?"—":`${Number(summary.weightedCoverage).toFixed(2)}%`}</strong><small>${escapeHtml(bistProfileConfig.name)} instance coverage</small>`;
   $("bistBrowserSequence").innerHTML=`<div><span>完整 geometry 驗證結果</span><strong>${escapeHtml(candidate.name)}</strong><small>${candidate.usedN}N · ${candidate.elements.length} 個 March elements</small></div><code>${escapeHtml(synthSequenceText(candidate.elements))}</code>`;
 }
 function selectOnlyCustomMarch(){
@@ -582,17 +587,17 @@ async function runBistBrowserSearch(){
   const button=$("bistBrowserSearchBtn");button.disabled=true;saveBistBrowserSettings();
   setBistBrowserStatus(`搜尋最多 ${budget}N，並驗證完整 memory geometry…`,"busy");
   try{
-    browserDescriptorOverrides=JSON.parse(localStorage.getItem("sttmram-ramses-descriptor-overrides-v1"))||{};
+    browserDescriptorOverrides=JSON.parse(localStorage.getItem(bistDescriptorKey))||{};
     const coverageTarget=$("bistCoverageTarget").valueAsNumber;
     const coverageTargets=FaultEngine.parseCoverageTargets($("bistCoverageOverrides").value);
     const operationCosts=c.useReady?{read:1,write:1}:{read:c.readLatency+1,write:c.writeLatency+1};
-    const seedConfig={...defaults,algoWom26:true,algoDirf14:true,algoMarchC:true,algoMarchCM:true,paperLiteral:c.paperLiteral};
+    const seedConfig={...defaults,algoWom26:bistProfile!=="sram",algoDirf14:bistProfile!=="sram",algoMarchC:true,algoMarchCM:bistProfile!=="sram",paperLiteral:c.paperLiteral};
     const seeds=selectedAlgorithms(seedConfig).map(method=>method.elements.map(element=>({
       direction:element.d?"down":"up",operations:element.o.map(([kind,pattern])=>({kind,pattern}))
     })));
     const search=await callBistBrowserWorker("searchMarch",{
       maxN:budget,frontierLimit:attempts,faults,descriptorOverrides:browserDescriptorOverrides,
-      memory:{depth:c.depth,dataWidth:c.dataWidth},couplingRelation:"same_word_adjacent",
+      memory:{depth:c.depth,dataWidth:c.dataWidth},couplingRelation:"adjacent_address",
       maxInstances:updateBistBrowserLimit(c),coverageTarget,coverageTargets,operationCosts,seeds
     });
     const candidate=search.candidates[0];
@@ -600,7 +605,7 @@ async function runBistBrowserSearch(){
     if(candidate.met){
       const {result,...sequence}=candidate;
       customMarch=sequence;
-      localStorage.setItem("sttmram-custom-march",JSON.stringify(customMarch));
+      MemoryProfiles.write("custom-march",bistProfile,{...customMarch,profile:bistProfile});
       localStorage.setItem("sttmram-custom-march-enabled","true");
       selectOnlyCustomMarch();
     }
@@ -623,15 +628,15 @@ function render(){
   $("algoNote").className="note"+(c.paperLiteral&&c.algoWom26?" warn":"");
   $("algoNote").textContent=c.paperLiteral&&c.algoWom26?"警告：論文後半段的起始 expected pattern 與前一 element 結束狀態不一致。":`${a.methods.length} 個數位方法已選；${a.optimized?`已從 ${a.baseCount}N 壓縮為 ${a.count}N。`:`March 複雜度 ${a.count}N。`}`;
   const v=$("validation");v.textContent=errors.length?errors[0]:"參數有效";v.className="validation "+(errors.length?"error":"ok");
-  $("summary").innerHTML=`<div class="metric"><span>Selected methods</span><strong>${a.methods.length}</strong></div><div class="metric"><span>Optimized operations</span><strong>${(a.count*c.depth).toLocaleString()}</strong></div><div class="metric"><span>Saved operations</span><strong>${(a.savingsN*c.depth).toLocaleString()}</strong></div><div class="metric"><span>Fault union</span><strong>${a.faults.length} / 9</strong></div>`;
+  $("summary").innerHTML=`<div class="metric"><span>Selected methods</span><strong>${a.methods.length}</strong></div><div class="metric"><span>Optimized operations</span><strong>${(a.count*c.depth).toLocaleString()}</strong></div><div class="metric"><span>Saved operations</span><strong>${(a.savingsN*c.depth).toLocaleString()}</strong></div><div class="metric"><span>Fault union</span><strong>${a.faults.filter(id=>bistProfileConfig.faults.includes(id)).length} / ${faultUniverse.length}</strong></div>`;
   renderCoverage(c,a);
   renderSequence(c,a);
   if(!errors.length){files={core:{name:"sttmram_bist_core.v",text:genCore(c,a)},link:{name:"sttmram_bist_memory_link.v",text:genLink(c)},tb:{name:"tb_sttmram_bist.v",text:genTb(c)},guide:{name:"README.txt",text:guide(c,a)}}}
-  showFile(activeFile); localStorage.setItem("sttmram-bist-config",JSON.stringify(c));
+  showFile(activeFile); localStorage.setItem(bistConfigKey,JSON.stringify(c));
 }
 
 function renderCoverage(c,a){
-  const covered=new Set(a.faults), deterministic=new Set(a.deterministic);
+  const covered=new Set(a.faults.filter(id=>bistProfileConfig.faults.includes(id))), deterministic=new Set(a.deterministic.filter(id=>bistProfileConfig.faults.includes(id)));
   const percent=covered.size/faultUniverse.length*100;
   $("coverageRing").style.setProperty("--coverage",`${percent*3.6}deg`);
   $("coveragePercent").textContent=`${percent.toFixed(1)}%`;
@@ -757,7 +762,25 @@ $("faultNameGrid").onclick=e=>{const btn=e.target.closest(".fault-name-btn");if(
 $("faultExpandBtn").onclick=()=>$("faultDialog").showModal();
 $("faultCloseBtn").onclick=()=>$("faultDialog").close();
 $("faultDialog").onclick=e=>{if(e.target===$("faultDialog"))$("faultDialog").close()};
-try{const saved=JSON.parse(localStorage.getItem("sttmram-bist-config"));if(saved)Object.entries(saved).forEach(([k,v])=>{const e=$(k);if(e)e.type==="checkbox"?e.checked=v:e.value=v})}catch{}
+try{const saved=JSON.parse(localStorage.getItem(bistConfigKey));if(saved)Object.entries(saved).forEach(([k,v])=>{const e=$(k);if(e)e.type==="checkbox"?e.checked=v:e.value=v})}catch{}
 if(customMarch&&new URLSearchParams(location.search).get("custom")==="1")selectOnlyCustomMarch();
 else if(customMarch&&localStorage.getItem("sttmram-custom-march-enabled")==="true")$("enableCustomMarch").checked=true;
-loadBistBrowserSettings();renderBistBrowserPriority();render();
+initializeBistProfile();loadBistBrowserSettings();bistBrowserPriority=bistBrowserPriority.filter(id=>bistProfileConfig.faults.includes(id));bistBrowserSelected=new Set([...bistBrowserSelected].filter(id=>bistProfileConfig.faults.includes(id)));renderBistBrowserPriority();render();
+
+function initializeBistProfile(){
+  MemoryProfiles.set(bistProfile);MemoryProfiles.links(bistProfile);
+  $("bistMemoryProfile").value=bistProfile;
+  $("bistProfileNote").textContent=bistProfileConfig.note;
+  $("bistProfileSources").innerHTML=MemoryProfiles.sources(bistProfile);
+  document.querySelectorAll('[data-profile-name]').forEach(e=>e.textContent=bistProfileConfig.name);
+  faultUniverse=FaultEngine.profileDescriptors(bistProfile,browserDescriptorOverrides).map(d=>({...d,type:d.category==="dynamic"?"Dynamic":"Static"}));
+  if(bistProfile==="sram"){
+    for(const id of ["algoWom26","algoDirf14","algoMarchCM"]){$(id).checked=false;$(id).closest("label").hidden=true}
+    if(!localStorage.getItem(bistConfigKey))$("algoMarchC").checked=true;
+  }
+  $("bistMemoryProfile").onchange=()=>{
+    if(bistBrowserPending.size){$("bistMemoryProfile").value=bistProfile;return}
+    saveBistBrowserSettings();MemoryProfiles.set($("bistMemoryProfile").value);
+    const url=new URL(location.href);url.searchParams.set("profile",$("bistMemoryProfile").value);url.searchParams.delete("custom");location.href=url.href;
+  };
+}

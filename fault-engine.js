@@ -81,6 +81,35 @@
     result.CFst.variants=[0,1].flatMap(a=>[0,1].map(v=>({id:`CFst_A${a}_F${v}`,stateCoupling:{aggressorState:a,forcedValue:v},trigger:{target:"AGR",operation:"state",state:a},effect:{target:"VTM",state:`force${v}`}})));
     return result;
   }
+  // Profiles describe the supported model set, not exclusive physical phenomena.
+  const memoryProfiles={
+    sttmram:{name:"STT-MRAM",faults:["SAF","TF","RDF","IRF","CFwd","dIRF","RTF","TRDF","TWF","SWF","WDF","DRF","AF"],defaults:["SAF","TF","RDF","IRF","CFwd","dIRF","RTF","TRDF","TWF","SWF"],note:"STT-MRAM 文獻模型；WDF／DRDF 為額外 fault-space 模型，AF 為周邊 write-alias 子模型。SWF 與 TF 可能重疊；dIRF 預設四次連讀是代表參數。",sources:[{title:"STT-MRAM Survey, §§IV–V",url:"https://arxiv.org/pdf/2001.05463"},{title:"STT-MRAM fault modeling framework",url:"https://doi.org/10.1109/TETC.2019.2960375"}]},
+    sram:{name:"SRAM",faults:["SAF","TF","AF","CFst","CFid","CFin","RDF","IRF","WDF","DRF","dIRF","dRDF","dTF","RTF","SWF"],defaults:[...sramFaults],note:"SRAM 預設六類作 March C− 對照；可另選靜態、動態及時序模型。Coupling 僅相鄰 address 的對應 bit，AF 僅 write-alias；不是完整 SRAM 缺陷集合。",sources:[{title:"Using March Tests to Test SRAMs",url:"https://doi.org/10.1109/54.199799"},{title:"SRAM dynamic fault models",url:"https://doi.org/10.1109/ATS.2008.13"}]}
+  };
+  function profileOverrides(profile,custom={}){
+    const config=memoryProfiles[profile];if(!config)throw new Error(`Unknown memory profile: ${profile}`);
+    const overrides=profile==="sram"?sramBaselineOverrides():{};
+    // Separate immediate destructive read from deceptive read (legacy ID DRF).
+    overrides.RDF={...clone(byId.RDF),description:"Read 破壞 cell，該次 read 即回傳錯誤值。",variants:byId.RDF.variants.map(v=>({...clone(v),effect:{...clone(v.effect),timing:"before"}}))};
+    overrides.DRF={...clone(byId.DRF),name:"Deceptive read destructive fault (DRDF)",description:"DRDF：讀出原值後破壞 cell；後續 read 才偵測到。內部相容 ID：DRF。"};
+    if(profile==="sram")overrides.dIRF={...clone(byId.dIRF),description:"代表性兩次連讀 incorrect-read 模型；實際連讀次數依缺陷設定。",variants:byId.dIRF.variants.map(v=>({...clone(v),trigger:{...clone(v.trigger),repeat:2}}))};
+    return Object.fromEntries(config.faults.map(id=>[id,{...clone(byId[id]),...overrides[id],...clone(custom[id]||{}),id}]));
+  }
+  function profileDescriptors(profile,custom={}){return Object.values(profileOverrides(profile,custom))}
+  function profileGroup(profile,id){
+    const config=memoryProfiles[profile];if(!config?.faults.includes(id))return "不適用此模式";
+    if(config.defaults.includes(id))return profile==="sram"?"SRAM 基準":"STT-MRAM 文獻模型";
+    return profile==="sram"?"SRAM 進階模型":id==="AF"?"周邊電路子模型":"額外 fault-space 模型";
+  }
+  function profileRequest(request){
+    if(!request.profile)return request;
+    const config=memoryProfiles[request.profile];if(!config)throw new Error(`Unknown memory profile: ${request.profile}`);
+    const faults=request.faults??config.defaults;
+    const invalid=faults.filter(id=>!config.faults.includes(id));
+    if(invalid.length)throw new Error(`${config.name} 模式不包含：${invalid.join(", ")}`);
+    if(!faults.length)throw new Error("至少選擇一個 fault descriptor");
+    return {...request,faults,descriptorOverrides:profileOverrides(request.profile,request.descriptorOverrides)};
+  }
   const bit=(p,b)=>p==="0"||p==="00"?0:p==="1"||p==="11"?1:p==="01"?(b&1):1-(b&1);
   function* roleMaps(depth,width,relation){
     if(relation==="single"){for(let a=0;a<depth;a++)for(let b=0;b<width;b++)yield {VTM:[a,b]};return}
@@ -247,6 +276,7 @@
     return result;
   }
   function simulate(request){
+    request=profileRequest(request);
     const started=performance.now(),depth=Number(request.memory&&request.memory.depth),width=Number(request.memory&&request.memory.dataWidth);
     if(!Number.isInteger(depth)||depth<2||depth>65536)throw new Error("Memory depth 必須為 2–65536");
     if(!Number.isInteger(width)||width<2||width>1024)throw new Error("Data width 必須為 2–1024");
@@ -255,7 +285,7 @@
     const includeDescriptorStates=Boolean(request.includeDescriptorStates);
     const descriptorOverrides=request.descriptorOverrides||{},models=faults.map(id=>{if(!byId[id])throw new Error(`Unknown descriptor: ${id}`);const descriptor=descriptorOverrides[id]?{...byId[id],...clone(descriptorOverrides[id]),id}:byId[id];return simulateDescriptor(descriptor,depth,width,elements,relation,max,includeDescriptorStates)});
     const complete=models.filter(x=>x.status==="complete"),injected=complete.reduce((s,x)=>s+x.injected,0),detected=complete.reduce((s,x)=>s+x.detected,0);
-    return {schema:"sttmram-fault-coverage/v1",memory:{depth,dataWidth:width},algorithm:request.algorithm||"Custom sequence",operationComplexity:request.operationComplexity,couplingRelation:relation,models,summary:{injected,detected,undetected:injected-detected,weightedCoverage:injected?Math.round(detected/injected*1e8)/1e6:null,executableModels:complete.length,unsupportedModels:models.length-complete.length},elapsedSeconds:Math.round((performance.now()-started)*1000)/1e6};
+    return {schema:"sttmram-fault-coverage/v1",profile:request.profile||null,memory:{depth,dataWidth:width},algorithm:request.algorithm||"Custom sequence",operationComplexity:request.operationComplexity,couplingRelation:relation,models,summary:{injected,detected,undetected:injected-detected,weightedCoverage:injected?Math.round(detected/injected*1e8)/1e6:null,executableModels:complete.length,unsupportedModels:models.length-complete.length},elapsedSeconds:Math.round((performance.now()-started)*1000)/1e6};
   }
   const patterns=["0","1","01","10"],directions=["up","down"];
   const countN=e=>e.reduce((s,x)=>s+x.operations.length,0);
@@ -404,6 +434,7 @@
     return {usedN:countN(elements),elements,...evaluate(elements,faults,descriptorOverrides),irredundant:true};
   }
   function synthesize(request){
+    request=profileRequest(request);
     const started=performance.now(),maxN=Number(request.maxN??request.budgetN),frontierLimit=Number(request.frontierLimit??request.attempts??60);
     if(!Number.isInteger(maxN)||maxN<1||maxN>100)throw new Error("Maximum N 必須為 1–100");
     if(!Number.isInteger(frontierLimit)||frontierLimit<10||frontierLimit>1000)throw new Error("Frontier limit 必須為 10–1000");
@@ -443,6 +474,7 @@
     return {schema:"sttmram-tags-synthesis/v5",method:"Hybrid Coverage-Descriptor TAGS",maxN,frontierLimit,stoppedAtN,stopReason,history,canonicalMemory:{depth:4,dataWidth:2},faultPriority:faults,rankingMode:"coverage-contribution-plus-descriptor-pareto-with-strict-priority",activeTargetFault:activeTargetFault(top[0],faults),candidates:top,evaluatedCandidates,elapsedSeconds:Math.round((performance.now()-started)*1000)/1e6,note:"先依論文 TAGS 保留 coverage contribution，再保留 SETUP、PROGRESS、ACTIVATED、DETECTED descriptor contribution；coverage 與 descriptor state 共同做 Pareto dominance，fault priority 只用於超額候選排序。"};
   }
   function analyze(request){
+    request=profileRequest(request);
     const started=performance.now(),faults=request.faults||descriptors.map(x=>x.id),elements=groupMarchElements(request.sequence||request.elements||[]),descriptorOverrides=request.descriptorOverrides||{};
     if(!elements.length)throw new Error("Analysis sequence 不可為空");
     const metrics=evaluate(elements,faults,descriptorOverrides),usedN=countN(elements);
@@ -451,6 +483,7 @@
   // Search by operation count. Compound edits land in their true N bucket.
   // The beam is a heuristic; only full-geometry simulation accepts a solution.
   function searchMarch(request){
+    request=profileRequest(request);
     const started=performance.now();
     const {memory,maxInstances,couplingRelation,descriptorOverrides={}}=request;
     const {maxN}=request,limit=request.frontierLimit??16;
@@ -463,7 +496,7 @@
     const targets=Object.fromEntries(faults.map(id=>[id,request.coverageTargets?.[id]??request.coverageTarget??100]));
     if(Object.values(targets).some(value=>!Number.isFinite(value)||value<0||value>100))throw new Error("Coverage 目標必須為 0–100%");
     const cost=elements=>elements.reduce((sum,element)=>sum+element.operations.reduce((total,op)=>total+(op.kind==="r"?read:write),0),0);
-    const run=(elements,geometry)=>simulate({memory:geometry,sequence:elements,faults,maxInstances,couplingRelation,descriptorOverrides});
+    const run=(elements,geometry)=>simulate({profile:request.profile,memory:geometry,sequence:elements,faults,maxInstances,couplingRelation,descriptorOverrides});
     const meets=(detected,injected,target)=>detected>=Math.ceil(target*injected/100-1e-8);
     const classify=result=>{
       const unavailable=result.models.filter(model=>model.status==="unsupported"||model.status==="not-applicable").map(model=>model.id);
@@ -746,6 +779,7 @@
       activeTargetFault:candidates[0]?.unmet[0],elapsedSeconds:(performance.now()-started)/1000};
   }
   function optimize(request){
+    request=profileRequest(request);
     const started=performance.now(),faults=request.faults||descriptors.map(x=>x.id),descriptorOverrides=request.descriptorOverrides||{};let elements=groupMarchElements(request.sequence||request.elements||[]);
     if(!elements.length)throw new Error("Optimization sequence 不可為空");
     const originalN=countN(elements),baseline=evaluate(elements,faults,descriptorOverrides),preserves=metrics=>faults.every(id=>baseline.coverages[id]==null||Number(metrics.coverages[id])>=Number(baseline.coverages[id]));
@@ -774,5 +808,5 @@
     const unavailable=candidate.unavailable.length?` · N/A：${candidate.unavailable.join("、")}`:"";
     return `${outcome} · ${candidate.usedN}N · 成本 ${candidate.estimatedCost}／address${unavailable}`;
   }
-  return {descriptors:clone(descriptors),sramFaults:[...sramFaults],sramBaselineOverrides,simulate,synthesize,searchMarch,parseCoverageTargets,searchStatus,analyze,optimize,countN,groupMarchElements};
+  return {descriptors:clone(descriptors),sramFaults:[...sramFaults],sramBaselineOverrides,memoryProfiles:clone(memoryProfiles),profileDescriptors,profileOverrides,profileGroup,simulate,synthesize,searchMarch,parseCoverageTargets,searchStatus,analyze,optimize,countN,groupMarchElements};
 });

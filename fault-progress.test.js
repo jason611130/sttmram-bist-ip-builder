@@ -27,7 +27,8 @@ assert.equal(progress.at(-1).bestVerifiedCandidate.targetMet,true);
 // A progress notification must not settle or remove the pending UI request.
 const uiSource=fs.readFileSync(require.resolve("./fault-simulator.js"),"utf8");
 class FakeWorker{postMessage(message){this.sent=message}}
-const ui=new Function("Worker",uiSource.slice(0,uiSource.indexOf("const esc="))+";return {worker,callWorker,pending};")(FakeWorker);
+const transportSource=uiSource.slice(uiSource.indexOf("const pending="),uiSource.indexOf("const esc="));
+const ui=new Function("Worker","let requestId=0;"+transportSource+";return {worker,callWorker,pending};")(FakeWorker);
 async function checkTransport(){
   const seen=[],result=ui.callWorker("searchMarch",{},value=>seen.push(value));
   const id=ui.worker.sent.id;

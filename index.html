@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="description" content="設定 STT-MRAM 介面與 March 演算法，產生獨立的 Verilog-2001 BIST IP。" />
   <title>STT-MRAM BIST IP Builder</title>
-  <link rel="stylesheet" href="styles.css?v=2.38.0" />
+  <link rel="stylesheet" href="styles.css?v=2.39.0" />
   <link rel="stylesheet" href="help.css?v=2.30.0" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="brand-mark">M</span><div><strong>STT-MRAM BIST</strong><small>IP Builder</small></div></div>
+    <div class="brand"><span class="brand-mark">M</span><div><strong><span data-profile-name>STT-MRAM</span> BIST</strong><small>IP Builder</small></div></div>
     <nav class="site-nav" aria-label="主要功能"><a class="active" href="index.html">BIST Builder</a><a href="fault-simulator.html">Fault Simulator</a></nav>
-    <div class="status"><span class="dot"></span> Verilog-2001 generator <span class="version">v2.38</span></div>
+    <div class="status"><span class="dot"></span> Verilog-2001 generator <span class="version">v2.39</span></div>
   </header>
 
   <main>
@@ -27,10 +27,14 @@
           <div class="arrow right"><code>ce · we · addr · wdata · wmask</code></div>
           <div class="arrow left"><code>rdata · ready</code></div>
         </div>
-        <div class="block mem-block"><span>MACRO</span><strong>STT-MRAM</strong><small>Synopsys memory block</small></div>
+        <div class="block mem-block"><span>MACRO</span><strong data-profile-name>STT-MRAM</strong><small>Synopsys memory block</small></div>
       </div>
     </section>
 
+    <section class="memory-profile-panel" aria-label="記憶體測試模式">
+      <label>記憶體類型<select id="bistMemoryProfile"><option value="sttmram">STT-MRAM 專用模型</option><option value="sram">SRAM 專用模型</option></select></label>
+      <div><p id="bistProfileNote" class="profile-note"></p><p id="bistProfileSources" class="profile-sources"></p></div>
+    </section>
     <section class="workspace">
       <section class="algorithms-panel" aria-labelledby="algorithmsTitle">
         <h2 id="algorithmsTitle" class="section-title">Test algorithms（可複選）</h2>
@@ -107,7 +111,7 @@
           <div id="optimizerPanel" class="optimizer-panel"></div>
           <div id="coverageStats" class="coverage-stats"></div>
           <div id="faultMatrix" class="fault-matrix"></div>
-          <p class="coverage-note">此處計算的是 survey 故障模型「種類聯集」，不是 fault-injection instance coverage。相同 fault 被多個演算法涵蓋時只計一次。</p>
+          <p class="coverage-note">此處計算的是目前模式的故障模型「種類聯集」，不是 fault-injection instance coverage。相同 fault 被多個演算法涵蓋時只計一次。</p>
         </section>
         <section class="bist-browser-coverage coverage-results" aria-labelledby="bistBrowserCoverageTitle">
           <div class="coverage-result-head"><div><p class="step">03 / DESCRIPTOR BEAM SEARCH</p><h2 id="bistBrowserCoverageTitle">March 搜尋與 Fault Coverage</h2><p>依 BIST 讀寫週期排序，使用完整 memory geometry 驗證各 fault 的 coverage 目標。</p></div><div id="bistBrowserOverall" class="overall-score"><strong>—</strong><small>full-geometry instance coverage</small></div></div>
@@ -176,7 +180,8 @@
     </section>
   </main>
   <footer><span>STT-MRAM BIST IP Builder</span><span>Digital March algorithms · fault-union coverage · RTL export</span></footer>
-  <script src="fault-engine.js?v=2.38.0"></script>
-  <script src="app.js?v=2.38.0"></script>
+  <script src="fault-engine.js?v=2.39.0"></script>
+  <script src="memory-profiles.js?v=2.39.0"></script>
+  <script src="app.js?v=2.39.0"></script>
 </body>
 </html>
