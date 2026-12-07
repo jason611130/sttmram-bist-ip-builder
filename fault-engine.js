@@ -166,8 +166,8 @@
   }
   function simulateWom(request){
     const width=Number(request.memory?.dataWidth),mode=request.womMode||"word";
-    const algorithm=request.sequence?(request.wordPrepared?{name:request.algorithm||"Word-oriented March",elements:clone(request.sequence),usedN:countN(request.sequence),dataWidth:width,mode,strides:wom({dataWidth:width,mode}).strides,notes:["此序列已完成 word-oriented 轉換；不重複加入背景。"],source:"https://doi.org/10.1109/TEST.2016.7805834"}:wordMarch({sequence:request.sequence,dataWidth:width,mode,name:request.algorithm})):wom({dataWidth:width,mode});
-    if(request.wordPrepared){algorithm.notes.push(...wom({dataWidth:width,mode}).notes);if(mode==="legacy")algorithm.strides=[...new Set(algorithm.elements.flatMap(e=>e.operations).filter(o=>["01","10"].includes(o.pattern)).map(()=>1))]}
+    const algorithm=request.sequence?(request.wordPrepared?{name:request.algorithm||"Word-oriented March",elements:clone(request.sequence),usedN:countN(request.sequence),dataWidth:width,mode,strides:[...new Set(request.sequence.flatMap(e=>e.operations).map(o=>String(o.pattern).replace(/^!/,"")).filter(p=>/^(bg[1-9]\d*|01|10)$/.test(p)).map(p=>p.startsWith("bg")?Number(p.slice(2)):1))],notes:["依所選序列直接模擬；未額外附加 WOM 背景。"],source:"https://doi.org/10.1109/TEST.2016.7805834"}:wordMarch({sequence:request.sequence,dataWidth:width,mode,name:request.algorithm})):wom({dataWidth:width,mode});
+    if(request.wordPrepared){if(mode==="legacy")algorithm.strides=[...new Set(algorithm.elements.flatMap(e=>e.operations).filter(o=>["01","10"].includes(o.pattern)).map(()=>1))]}
     const validation=validateMarch({memory:request.memory,sequence:algorithm.elements});
     if(!validation.valid)throw new Error(`無故障讀值不一致：M${validation.element} / operation ${validation.operation} / B${validation.bit}`);
     const prepared={...request,profile:request.profile||"sttmram",sequence:algorithm.elements,algorithm:algorithm.name,operationComplexity:`${algorithm.usedN}N`};

@@ -1,4 +1,4 @@
-importScripts("fault-engine.js?v=2.40.0");
+importScripts("fault-engine.js?v=2.40.1");
 self.onmessage=function(event){
   const {id,type,payload}=event.data;
   try{

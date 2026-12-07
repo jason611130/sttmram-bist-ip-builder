@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="description" content="設定 STT-MRAM 介面與 March 演算法，產生獨立的 Verilog-2001 BIST IP。" />
   <title>STT-MRAM BIST IP Builder</title>
-  <link rel="stylesheet" href="styles.css?v=2.40.0" />
+  <link rel="stylesheet" href="styles.css?v=2.40.1" />
   <link rel="stylesheet" href="help.css?v=2.30.0" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark">M</span><div><strong><span data-profile-name>STT-MRAM</span> BIST</strong><small>IP Builder</small></div></div>
     <nav class="site-nav" aria-label="主要功能"><a class="active" href="index.html">BIST Builder</a><a href="fault-simulator.html">Fault Simulator</a></nav>
-    <div class="status"><span class="dot"></span> Verilog-2001 generator <span class="version">v2.40</span></div>
+    <div class="status"><span class="dot"></span> Verilog-2001 generator <span class="version">v2.40.1</span></div>
   </header>
 
   <main>
@@ -45,7 +45,7 @@
           <label class="algo-card new-method"><input id="algoMarchCM" type="checkbox" /><span class="algo-copy"><strong>March CM 7N</strong><small>SAF · TF · IRF；部分 W1DF／dR1DFU 不計入完整 dIRF coverage</small><a class="paper-link" href="https://mc.spacejournal.cn/article/doi/10.19304/J.ISSN1000-7180.2022.0385" target="_blank" rel="noopener" onclick="event.stopPropagation()">Yang et al., 2023 ↗</a></span><span class="algo-repeat" onclick="event.stopPropagation()"><small>次數</small><input id="repeatMarchCM" type="number" min="1" max="20" value="1" aria-label="March CM 執行次數"></span><span class="algo-kind digital">Digital</span></label>
         </div>
         <div class="algorithm-options">
-          <input id="paperLiteral" type="checkbox" hidden disabled /><label>所有演算法的測試方式<select id="womMode"><option value="word">完整字寬 WOM（衍生擴充）</option><option value="two-bit">2-bit WOM（最小校正）</option><option value="legacy">歷史原始核心（不做 WOM 轉換）</option></select><small id="womModeNote"></small></label><button id="verifyWomBtn" type="button">驗證目前序列與 intra-word</button>
+          <input id="paperLiteral" type="checkbox" hidden disabled /><label>WOM 演算法設定（僅適用 WOM）<select id="womMode"><option value="word">完整字寬 WOM（衍生擴充）</option><option value="two-bit">2-bit WOM（最小校正）</option><option value="legacy">歷史原始核心（不做 WOM 轉換）</option></select><small id="womModeNote"></small></label><button id="verifyWomBtn" type="button">驗證目前序列與 intra-word</button>
           <label class="check optimizer-toggle"><input id="optimizeSequence" type="checkbox" checked /><span><strong>Coverage-aware 最佳化</strong><small>移除被涵蓋的測試，並融合相容 March elements</small></span></label>
         </div>
         <div id="algoNote" class="note"></div><section id="womReport" class="wom-report" hidden></section>
@@ -180,9 +180,9 @@
     </section>
   </main>
   <footer><span>STT-MRAM BIST IP Builder</span><span>Digital March algorithms · fault-union coverage · RTL export</span></footer>
-  <script src="fault-engine.js?v=2.40.0"></script>
-  <script src="memory-profiles.js?v=2.40.0"></script>
-  <script src="wom-view.js?v=2.40.0"></script>
-  <script src="app.js?v=2.40.0"></script>
+  <script src="fault-engine.js?v=2.40.1"></script>
+  <script src="memory-profiles.js?v=2.40.1"></script>
+  <script src="wom-view.js?v=2.40.1"></script>
+  <script src="app.js?v=2.40.1"></script>
 </body>
 </html>

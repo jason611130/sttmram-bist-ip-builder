@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="在瀏覽器內使用 TAGS 搜尋 March test 並計算 STT-MRAM fault coverage。">
   <title>Memory Fault Simulator</title>
-  <link rel="stylesheet" href="styles.css?v=2.40.0">
+  <link rel="stylesheet" href="styles.css?v=2.40.1">
 </head>
 <body class="simulator-page">
   <header class="topbar">
     <a class="brand" href="index.html"><span class="brand-mark">M</span><div><strong><span data-profile-name>STT-MRAM</span> BIST</strong><small>Fault Simulator</small></div></a>
     <nav class="site-nav" aria-label="主要功能"><a href="index.html">BIST Builder</a><a class="active" href="fault-simulator.html">Fault Simulator</a></nav>
-    <div class="status"><span class="dot"></span> Browser Worker <span class="version">v2.40</span></div>
+    <div class="status"><span class="dot"></span> Browser Worker <span class="version">v2.40.1</span></div>
   </header>
 
   <main class="sim-main">
@@ -25,7 +25,7 @@
         <div class="panel-heading"><div><p class="step">01 / MEMORY SETTINGS</p><h2>Memory 設定</h2></div></div>
         <fieldset><legend>Datasheet geometry</legend><div class="grid2"><label>Memory depth<input id="simDepth" type="number" min="2" max="65536" value="256"></label><label>Data width<input id="simWidth" type="number" min="2" max="1024" value="32"></label></div></fieldset>
         <label>測試模型<select id="simMemoryProfile"><option value="sram">SRAM 專用模型</option><option value="sttmram">STT-MRAM 專用模型</option></select></label>
-        <p id="simProfileNote" class="profile-note"></p><p id="simProfileSources" class="profile-sources"></p><label>所有演算法的測試方式<select id="simWomMode"><option value="word">完整字寬 WOM（衍生擴充）</option><option value="two-bit">2-bit WOM（最小校正）</option><option value="legacy">歷史原始核心（不做 WOM 轉換）</option></select></label><p id="simWomNote" class="profile-note"></p>
+        <p id="simProfileNote" class="profile-note"></p><p id="simProfileSources" class="profile-sources"></p><label>WOM 演算法設定（僅適用 WOM）<select id="simWomMode"><option value="word">完整字寬 WOM（衍生擴充）</option><option value="two-bit">2-bit WOM（最小校正）</option><option value="legacy">歷史原始核心（不做 WOM 轉換）</option></select></label><p id="simWomNote" class="profile-note"></p>
       </aside>
 
       <section class="priority-panel">
@@ -140,9 +140,9 @@
     </section>
   </main>
   <footer><span><span data-profile-name>STT-MRAM</span> Fault Simulator</span><span>Descriptor-driven · browser-only · no localhost required</span></footer>
-  <script src="fault-engine.js?v=2.40.0"></script>
-  <script src="memory-profiles.js?v=2.40.0"></script>
-  <script src="wom-view.js?v=2.40.0"></script>
-  <script src="fault-simulator.js?v=2.40.0"></script>
+  <script src="fault-engine.js?v=2.40.1"></script>
+  <script src="memory-profiles.js?v=2.40.1"></script>
+  <script src="wom-view.js?v=2.40.1"></script>
+  <script src="fault-simulator.js?v=2.40.1"></script>
 </body>
 </html>

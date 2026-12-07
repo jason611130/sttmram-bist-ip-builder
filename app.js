@@ -13,7 +13,7 @@ let synthesisResult = null, customMarch = null;
 try{customMarch=MemoryProfiles.read("custom-march",bistProfile)||null}catch{customMarch=null}
 let browserDescriptorOverrides={};try{browserDescriptorOverrides=JSON.parse(localStorage.getItem(bistDescriptorKey))||{}}catch{browserDescriptorOverrides={}}
 let bistBrowserPriority=moveConditionalFaultsLast([...bistProfileConfig.faults]),bistBrowserSelected=new Set(bistProfileConfig.defaults),bistBrowserRequestId=0;
-const bistBrowserPending=new Map(),bistBrowserWorker=new Worker("fault-worker.js?v=2.40.0");
+const bistBrowserPending=new Map(),bistBrowserWorker=new Worker("fault-worker.js?v=2.40.1");
 bistBrowserWorker.onmessage=({data})=>{const pending=bistBrowserPending.get(data.id);if(!pending)return;if(data.event==="progress")return;bistBrowserPending.delete(data.id);data.ok?pending.resolve(data.result):pending.reject(new Error(data.error))};
 bistBrowserWorker.onerror=error=>setBistBrowserStatus(`Worker 錯誤：${error.message}`,"error");
 function callBistBrowserWorker(type,payload){return new Promise((resolve,reject)=>{const id=++bistBrowserRequestId;bistBrowserPending.set(id,{resolve,reject});bistBrowserWorker.postMessage({id,type,payload:{...payload,profile:bistProfile}})})}
@@ -49,7 +49,7 @@ function loadBistBrowserSettings(){
     if(previousPriority.length)bistBrowserPriority=[...previousPriority.filter(id=>bistProfileConfig.faults.includes(id)),...bistProfileConfig.faults.filter(id=>!previousPriority.includes(id))];
     if(schema<3)bistBrowserPriority=moveConditionalFaultsLast(bistBrowserPriority);
     if(Array.isArray(saved.selected)){bistBrowserSelected=new Set(saved.selected);bistProfileConfig.defaults.filter(id=>!previousPriority.includes(id)).forEach(id=>bistBrowserSelected.add(id))}
-    if(saved.budget)$("bistBrowserBudget").value=saved.womSchema? saved.budget:Math.min(100,saved.budget+FaultEngine.wom({dataWidth:+$("dataWidth").value,mode:$("womMode").value}).usedN-13);
+    if(saved.budget)$("bistBrowserBudget").value=saved.budget;
     if(saved.attempts)$("bistBrowserAttempts").value=saved.attempts;
     delete saved.relation;Object.assign(saved,{prioritySchema:4,priority:bistBrowserPriority,selected:[...bistBrowserSelected]});localStorage.setItem(bistSettingsKey,JSON.stringify(saved));
   }catch{}
@@ -92,7 +92,7 @@ function renderBistBrowserPriority(){
 function readConfig(){
   const c={}; ids.forEach(id=>{const e=$(id);c[id]=e.type==="checkbox"?e.checked:(e.type==="number"?Number(e.value):e.value.trim())});
   if(c.autoAddr){c.addrWidth=Math.max(1,Math.ceil(Math.log2(Math.max(2,c.depth))));$("addrWidth").value=c.addrWidth}
-  c.ceLow=true; c.weLow=true; c.maskLow=true;c.paperLiteral=false;if(c.womMode!=="legacy")c.optimizeSequence=false;
+  c.ceLow=true; c.weLow=true; c.maskLow=true;c.paperLiteral=false;if(c.algoWom26&&c.womMode!=="legacy")c.optimizeSequence=false;
   return c;
 }
 
@@ -101,9 +101,14 @@ function wordifyMethod(method,c){
   const toEngine=elements=>elements.map(e=>({direction:e.d?"down":"up",operations:e.o.map(([kind,pattern])=>({kind,pattern}))}));
   const toBuilder=elements=>elements.map(e=>({d:e.direction==="down"?1:0,o:e.operations.map(op=>[op.kind,op.pattern])}));
   const width=c.dataWidth,mode=c.womMode||"word";
-  const raw=method.id==="custom-synth"&&customMarch?.baseElements?toBuilder(customMarch.baseElements):method.unitElements||method.elements;
-  const prepared=method.id==="custom-synth"&&customMarch?.wordOriented&&customMarch.womWidth===width&&customMarch.womMode===mode;
-  const a=prepared?{name:customMarch.name,elements:customMarch.elements,usedN:FaultEngine.countN(customMarch.elements),baseN:customMarch.baseN}:method.id==="wom26"||method.id==="custom-synth"&&customMarch?.sourceAlgorithmId==="Wom26"?FaultEngine.wom({dataWidth:width,mode}):FaultEngine.wordMarch({sequence:toEngine(raw),dataWidth:width,mode,name:method.baseName||method.name});
+  const raw=method.id==="custom-synth"&&customMarch?.wordOriented&&customMarch.baseElements?toBuilder(customMarch.baseElements):method.unitElements||method.elements;
+  if(method.id!=="wom26"){
+    const elements=method.id==="custom-synth"&&customMarch?.wordOriented&&customMarch.baseElements?toBuilder(customMarch.baseElements):raw;
+    const count=elements.reduce((n,e)=>n+e.o.length,0);
+    const name=method.id==="custom-synth"?`Custom March ${count}N`:method.baseName||method.name;
+    return {...repeatedMethod({...method,baseName:name,name,unitElements:elements,elements,unitCount:count,count},method.repeat||1),wordOriented:false,baseElements:toEngine(elements)};
+  }
+  const a=FaultEngine.wom({dataWidth:width,mode});
   const elements=toBuilder(a.elements),converted=repeatedMethod({...method,baseName:a.name,baseShort:method.baseShort||method.short,unitElements:elements,unitCount:a.usedN,elements,count:a.usedN},method.repeat||1);
   return {...converted,wordOriented:mode!=="legacy",womMode:mode,womWidth:width,baseN:a.baseN||13,baseElements:method.id==="wom26"?FaultEngine.wom({dataWidth:width,mode:"two-bit"}).elements:toEngine(repeatElements(raw,method.repeat||1))};
 }
@@ -381,7 +386,7 @@ endmodule
 `}
 
 function guide(c,a){return `${bistProfileConfig.name} BIST 整合說明
-測試方式：${c.womMode}；DATA_WIDTH 變大時需重新產生背景與 RTL。
+WOM 選項（僅適用 WOM）：${c.womMode}；DATA_WIDTH 變大時需重新產生背景與 RTL。
 完整字寬 WOM 為衍生擴充，不是論文原始 26N。
 EMACS 原文 M2 方向與 M8 起始讀值不一致，參閱畫面來源說明。
 =======================
@@ -605,7 +610,7 @@ async function runBistBrowserSearch(){
     const seedConfig={...defaults,dataWidth:c.dataWidth,womMode:c.womMode,algoWom26:bistProfile!=="sram",algoDirf14:bistProfile!=="sram",algoMarchC:true,algoMarchCM:bistProfile!=="sram",paperLiteral:c.paperLiteral};
     const seeds=selectedAlgorithms(seedConfig).map(method=>method.baseElements);
     const search=await callBistBrowserWorker("searchMarch",{
-      maxN:budget,frontierLimit:attempts,faults,descriptorOverrides:browserDescriptorOverrides,wordOriented:true,womMode:c.womMode,
+      maxN:budget,frontierLimit:attempts,faults,descriptorOverrides:browserDescriptorOverrides,wordOriented:false,womMode:c.womMode,
       memory:{depth:c.depth,dataWidth:c.dataWidth},couplingRelation:"adjacent_address",
       maxInstances:updateBistBrowserLimit(c),coverageTarget,coverageTargets,operationCosts,seeds
     });
@@ -633,10 +638,10 @@ function render(){
   updateBistBrowserLimit(c);
   $("addrWidth").disabled=c.autoAddr;
   $("paperLiteral").disabled=true;$("paperLiteral").checked=false;
-  $("optimizeSequence").disabled=c.womMode!=="legacy";
-  const womInfo=FaultEngine.wom({dataWidth:c.dataWidth,mode:c.womMode});$("womAlgorithmName").textContent=womInfo.name;$("womModeNote").textContent=c.womMode==="legacy"?"歷史核心只供舊結果比較。":`所有方法都套用 ${womInfo.strides.length} 組 word 背景；轉換後 N 重新計算，inter／intra-word coverage 分開。`;
+  $("optimizeSequence").disabled=c.algoWom26&&c.womMode!=="legacy";
+  const womInfo=FaultEngine.wom({dataWidth:c.dataWidth,mode:c.womMode});$("womAlgorithmName").textContent=womInfo.name;$("womModeNote").textContent=c.womMode==="legacy"?"歷史核心只供舊結果比較。":`僅 WOM 使用 ${womInfo.strides.length} 組背景；其他演算法與 Custom 保留原本序列及 N。`;
   $("enableCustomMarch").disabled=!customMarch;
-  for(const [id,name,base] of [["algoMarchC","March C−",10],["algoDirf14","dIRF March",14],["algoMarchCM","March CM",7]])$(id).closest("label").querySelector("strong").textContent=c.womMode==="legacy"?`${name} ${base}N`:`${name} 核心 ${base}N → WOM ${base+womInfo.usedN-13}N`;
+  for(const [id,name,base] of [["algoMarchC","March C−",10],["algoDirf14","dIRF March",14],["algoMarchCM","March CM",7]])$(id).closest("label").querySelector("strong").textContent=`${name} ${base}N`;
   if(customMarch&&!synthesisResult)$("customMarchStatus").textContent=`已保存 ${customMarch.name} · score ${Number(customMarch.score).toFixed(1)}`;
   [["repeatWom26",c.algoWom26],["repeatDirf14",c.algoDirf14],["repeatMarchC",c.algoMarchC],["repeatMarchCM",c.algoMarchCM]].forEach(([id,enabled])=>$(id).disabled=!enabled);
   $("algoNote").className="note"+(c.paperLiteral&&c.algoWom26?" warn":"");

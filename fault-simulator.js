@@ -5,7 +5,7 @@ const profileConfig=FaultEngine.memoryProfiles[simulationProfile];
 const settingsKey=MemoryProfiles.key("simulator-settings",simulationProfile);
 let priority=moveConditionalFaultsLast([...profileConfig.faults]),selected=new Set(profileConfig.defaults),synthesis=null,chosen=null,requestId=0;
 const pending=new Map();
-const worker=new Worker("fault-worker.js?v=2.40.0");
+const worker=new Worker("fault-worker.js?v=2.40.1");
 worker.onmessage=({data})=>{const p=pending.get(data.id);if(!p)return;if(data.event==="progress"){p.onProgress?.(data.progress);return}pending.delete(data.id);data.ok?p.resolve(data.result):p.reject(new Error(data.error))};
 worker.onerror=error=>setStatus(`Worker 錯誤：${error.message}`,"error");
 function callWorker(type,payload,onProgress){return new Promise((resolve,reject)=>{const id=++requestId;pending.set(id,{resolve,reject,onProgress});worker.postMessage({id,type,payload:{...payload,profile:typeof simulationProfile==="undefined"?undefined:simulationProfile}})})}
@@ -101,12 +101,16 @@ const fixedAlgorithms=[
   {id:"MarchC",name:"March C− 10N",sequence:[marchElement("up",[["w","0"]]),marchElement("up",[["r","0"],["w","1"]]),marchElement("up",[["r","1"],["w","0"]]),marchElement("down",[["r","0"],["w","1"]]),marchElement("down",[["r","1"],["w","0"]]),marchElement("up",[["r","0"]])]},
   {id:"MarchCM",name:"March CM 7N",sequence:[marchElement("up",[["w","1"],["w","0"],["r","0"],["w","1"],["w","1"],["r","1"],["r","1"]])]}
 ];
-function activeFixedAlgorithms(){return fixedAlgorithms.map(a=>{const mode=$("simWomMode").value,width=+$("simWidth").value,w=a.id==="Wom26"?FaultEngine.wom({dataWidth:width,mode}):FaultEngine.wordMarch({sequence:a.sequence,dataWidth:width,mode,name:a.name});return {...a,name:w.name,sequence:w.elements,baseSequence:a.sequence,wordOriented:mode!=="legacy",womMode:mode}})}
+function activeFixedAlgorithms(){return fixedAlgorithms.map(a=>{
+  if(a.id!=="Wom26")return {...a,baseSequence:a.sequence,wordOriented:false};
+  const mode=$("simWomMode").value,width=+$("simWidth").value,w=FaultEngine.wom({dataWidth:width,mode});
+  return {...a,name:w.name,sequence:w.elements,baseSequence:w.elements,wordOriented:true,womMode:mode};
+})}
 function selectedFixedAlgorithms(){return activeFixedAlgorithms().filter(algorithm=>$("existing"+algorithm.id).checked).map(algorithm=>({...algorithm,sequence:algorithm.sequence.map(element=>({direction:element.direction,operations:element.operations.map(operation=>({...operation}))}))}))}
 function setStatus(text,state="ready"){$("workerStatus").className=`worker-status ${state}`;$('workerStatus').querySelector("span").textContent=text}
 function saveSettings(){localStorage.setItem(settingsKey,JSON.stringify({depth:+$("simDepth").value,width:+$("simWidth").value,budget:+$("simBudget").value,attempts:+$("simAttempts").value,womSchema:1,beamLimitSchema:1,prioritySchema:4,priority,selected:[...selected],analysisMode,existing:Object.fromEntries(fixedAlgorithms.map(algorithm=>[algorithm.id,{selected:$("existing"+algorithm.id).checked}]))}))}
 function moveConditionalFaultsLast(ids){const tail=["RTF","TRDF","TWF","SWF"];return [...ids.filter(id=>!tail.includes(id)),...tail.filter(id=>ids.includes(id))]}
-function loadSettings(){try{const s=JSON.parse(localStorage.getItem(settingsKey));if(!s)return;const schema=Number(s.prioritySchema||0);if(schema<4&&(!s.attempts||Number(s.attempts)===60))s.attempts=200;$("simDepth").value=s.depth||256;$("simWidth").value=s.width||32;$("simBudget").value=s.womSchema?(s.budget||100):Math.min(100,(s.budget||12)+FaultEngine.wom({dataWidth:+$("simWidth").value,mode:$("simWomMode").value}).usedN-13);$("simAttempts").value=s.attempts||200;analysisMode=s.analysisMode==="existing"?"existing":"search";document.querySelector(`input[name="analysisMode"][value="${analysisMode}"]`).checked=true;fixedAlgorithms.forEach(algorithm=>{const saved=s.existing?.[algorithm.id];if(saved)$("existing"+algorithm.id).checked=Boolean(saved.selected)});const previousPriority=Array.isArray(s.priority)?s.priority:[];if(previousPriority.length)priority=[...previousPriority.filter(id=>profileConfig.faults.includes(id)),...profileConfig.faults.filter(id=>!previousPriority.includes(id))];if(schema<3)priority=moveConditionalFaultsLast(priority);if(Array.isArray(s.selected)){selected=new Set(s.selected);profileConfig.defaults.filter(id=>!previousPriority.includes(id)).forEach(id=>selected.add(id))}delete s.relation;s.prioritySchema=4;s.priority=priority;s.selected=[...selected];localStorage.setItem(settingsKey,JSON.stringify(s))}catch{}}
+function loadSettings(){try{const s=JSON.parse(localStorage.getItem(settingsKey));if(!s)return;const schema=Number(s.prioritySchema||0);if(schema<4&&(!s.attempts||Number(s.attempts)===60))s.attempts=200;$("simDepth").value=s.depth||256;$("simWidth").value=s.width||32;$("simBudget").value=s.budget||18;$("simAttempts").value=s.attempts||200;analysisMode=s.analysisMode==="existing"?"existing":"search";document.querySelector(`input[name="analysisMode"][value="${analysisMode}"]`).checked=true;fixedAlgorithms.forEach(algorithm=>{const saved=s.existing?.[algorithm.id];if(saved)$("existing"+algorithm.id).checked=Boolean(saved.selected)});const previousPriority=Array.isArray(s.priority)?s.priority:[];if(previousPriority.length)priority=[...previousPriority.filter(id=>profileConfig.faults.includes(id)),...profileConfig.faults.filter(id=>!previousPriority.includes(id))];if(schema<3)priority=moveConditionalFaultsLast(priority);if(Array.isArray(s.selected)){selected=new Set(s.selected);profileConfig.defaults.filter(id=>!previousPriority.includes(id)).forEach(id=>selected.add(id))}delete s.relation;s.prioritySchema=4;s.priority=priority;s.selected=[...selected];localStorage.setItem(settingsKey,JSON.stringify(s))}catch{}}
 function renderAnalysisMode(){
   // Migrate the previously saved 200-candidate setting once; preserve later edits.
   try{if(JSON.parse(localStorage.getItem(settingsKey))?.beamLimitSchema!==1)$("simAttempts").value=16}catch{$("simAttempts").value=16}
@@ -166,7 +170,7 @@ function setBusy(busy,label){$("searchBtn").disabled=busy;$("simulateBtn").disab
 function compareFullGeometry(a,b,faults){const map=result=>Object.fromEntries(result.models.map(model=>[model.id,model.coverage==null?-1:Number(model.coverage)])),am=map(a.result),bm=map(b.result);for(const fault of faults){const delta=(bm[fault]??-1)-(am[fault]??-1);if(delta)return delta}return Number(b.result.summary.weightedCoverage??-1)-Number(a.result.summary.weightedCoverage??-1)||a.candidate.usedN-b.candidate.usedN}
 async function analyzeExisting(c){
   const definitions=[...c.algorithms];
-  if(c.algorithms.length>1&&$("simWomMode").value==="legacy"){const combinedSequence=c.algorithms.flatMap(algorithm=>algorithm.sequence);definitions.push({name:"已選演算法 Coverage-preserving 合併",sequence:combinedSequence,optimize:true,algorithmCount:c.algorithms.length})}
+  if(c.algorithms.length>1&&!c.algorithms.some(a=>a.id==="Wom26")){const combinedSequence=c.algorithms.flatMap(algorithm=>algorithm.sequence);definitions.push({name:"已選演算法 Coverage-preserving 合併",sequence:combinedSequence,optimize:true,algorithmCount:c.algorithms.length})}
   const analyzed=[];let elapsed=0;
   for(let index=0;index<definitions.length;index++){
     const definition=definitions[index];setStatus(definition.optimize?`正在移除不提升 coverage 的重複步驟：${FaultEngine.countN(definition.sequence)}N…`:`正在進行既有演算法 TAGS 分析 ${index+1}/${definitions.length}：${definition.name}`,"busy");
@@ -202,7 +206,7 @@ async function search(){
     renderSearchProgress({stage:"preparing",n:0,maxN:c.budget,frontierLimit:c.attempts,evaluatedCandidates:0,verifiedCandidates:0,elapsedSeconds:0});
     setBusy(true,`搜尋最多 ${c.budget}N，並驗證完整 memory geometry…`);
     const result=await callWorker("searchMarch",{
-      maxN:c.budget,frontierLimit:c.attempts,faults:c.faults,wordOriented:true,womMode:$("simWomMode").value,
+      maxN:c.budget,frontierLimit:c.attempts,faults:c.faults,wordOriented:false,womMode:$("simWomMode").value,
       memory:{depth:c.depth,dataWidth:c.width},maxInstances:c.limit,couplingRelation:c.relation,
       descriptorOverrides:descriptorOverridesPayload(),seeds,coverageTarget,coverageTargets,operationCosts
     },renderSearchProgress);
@@ -465,7 +469,7 @@ $("simWomMode").onchange=()=>{MemoryProfiles.write("wom-mode",simulationProfile,
 function refreshWomLabels(){
  const mode=$("simWomMode").value,width=+$("simWidth").value;if(!Number.isInteger(width)||width<2||width>1024)return;
  const info=FaultEngine.wom({dataWidth:width,mode});
- $("simWomNote").textContent=mode==="legacy"?"歷史核心只供舊結果比較。":`所有方法採相同 ${info.strides.length} 組背景。一般核心另加 ${info.usedN-13}N；Maximum N 包含背景操作。完整字寬模式是衍生擴充。`;
+ $("simWomNote").textContent=mode==="legacy"?"歷史核心只供舊結果比較。":`僅 WOM 使用 ${info.strides.length} 組背景。其他 March 保留原始 N；Custom 搜尋不附加 WOM 背景。完整字寬 WOM 是衍生擴充。`;
  activeFixedAlgorithms().forEach(a=>$("existing"+a.id).closest("label").querySelector("strong").textContent=a.name);
 }
 $("simWidth").addEventListener("input",refreshWomLabels);

@@ -1,3 +1,11 @@
+# WOM algorithm scope (v2.40.1)
+
+Only the selected EMACS WOM algorithm uses the WOM background setting. March C− remains 10N, dIRF March 14N, March CM 7N, and Custom search uses its actual sequence without an automatic WOM suffix. Previously expanded Custom candidates use their preserved baseElements in the builder; the archived saved candidate is not overwritten. Search uses searchMarch, not searchWom.
+
+The optional engine wordMarch/searchWom APIs remain available for explicit experiments; the UI does not invoke their automatic conversion. All sequences may be inspected for inter-word and intra-word coverage without changing any operations. Existing source corrections and separate scope rules remain as documented below.
+
+## Historical v2.40.0 expansion notes (no longer the default workflow)
+
 # Word-oriented March execution
 
 The default workflow converts every selected core March into a word-oriented test. Every operation accesses a full memory word; generated Verilog drives every data bit and uses the complete write mask.
