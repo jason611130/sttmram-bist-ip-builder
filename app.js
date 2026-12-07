@@ -4,8 +4,8 @@ const bistProfileConfig=FaultEngine.memoryProfiles[bistProfile];
 const bistSettingsKey=MemoryProfiles.key("simulator-settings",bistProfile);
 const bistConfigKey=MemoryProfiles.key("bist-config",bistProfile);
 const bistDescriptorKey=MemoryProfiles.key("descriptor-overrides",bistProfile);
-const ids = ["depth","dataWidth","addrWidth","autoAddr","algoWom26","algoDirf14","algoMarchC","algoMarchCM","repeatWom26","repeatDirf14","repeatMarchC","repeatMarchCM","paperLiteral","optimizeSequence","synthBudget","synthAttempts","enableCustomMarch","readLatency","writeLatency","useReady"];
-const defaults = {depth:256,dataWidth:32,addrWidth:8,autoAddr:true,algoWom26:true,algoDirf14:false,algoMarchC:false,algoMarchCM:false,repeatWom26:1,repeatDirf14:1,repeatMarchC:1,repeatMarchCM:1,paperLiteral:false,optimizeSequence:true,synthBudget:12,synthAttempts:200,enableCustomMarch:false,readLatency:1,writeLatency:1,useReady:false};
+const ids = ["depth","dataWidth","addrWidth","autoAddr","algoWom26","algoDirf14","algoMarchC","algoMarchCM","repeatWom26","repeatDirf14","repeatMarchC","repeatMarchCM","paperLiteral","womMode","optimizeSequence","synthBudget","synthAttempts","enableCustomMarch","readLatency","writeLatency","useReady"];
+const defaults = {depth:256,dataWidth:32,addrWidth:8,autoAddr:true,algoWom26:true,algoDirf14:false,algoMarchC:false,algoMarchCM:false,repeatWom26:1,repeatDirf14:1,repeatMarchC:1,repeatMarchCM:1,paperLiteral:false,womMode:"word",optimizeSequence:true,synthBudget:12,synthAttempts:200,enableCustomMarch:false,readLatency:1,writeLatency:1,useReady:false};
 let files = {}, activeFile = "core", selectedFaultId = null, faultCardHtmlById = {};
 let activeFaultCoverageKey = "", activeFaultCoverageLabel = "";
 let faultDescriptors = [], selectedDescriptorIds = new Set(), faultPriority = [], simulationResult = null, engineOnline = false;
@@ -13,7 +13,7 @@ let synthesisResult = null, customMarch = null;
 try{customMarch=MemoryProfiles.read("custom-march",bistProfile)||null}catch{customMarch=null}
 let browserDescriptorOverrides={};try{browserDescriptorOverrides=JSON.parse(localStorage.getItem(bistDescriptorKey))||{}}catch{browserDescriptorOverrides={}}
 let bistBrowserPriority=moveConditionalFaultsLast([...bistProfileConfig.faults]),bistBrowserSelected=new Set(bistProfileConfig.defaults),bistBrowserRequestId=0;
-const bistBrowserPending=new Map(),bistBrowserWorker=new Worker("fault-worker.js?v=2.39.0");
+const bistBrowserPending=new Map(),bistBrowserWorker=new Worker("fault-worker.js?v=2.40.0");
 bistBrowserWorker.onmessage=({data})=>{const pending=bistBrowserPending.get(data.id);if(!pending)return;if(data.event==="progress")return;bistBrowserPending.delete(data.id);data.ok?pending.resolve(data.result):pending.reject(new Error(data.error))};
 bistBrowserWorker.onerror=error=>setBistBrowserStatus(`Worker 錯誤：${error.message}`,"error");
 function callBistBrowserWorker(type,payload){return new Promise((resolve,reject)=>{const id=++bistBrowserRequestId;bistBrowserPending.set(id,{resolve,reject});bistBrowserWorker.postMessage({id,type,payload:{...payload,profile:bistProfile}})})}
@@ -49,14 +49,14 @@ function loadBistBrowserSettings(){
     if(previousPriority.length)bistBrowserPriority=[...previousPriority.filter(id=>bistProfileConfig.faults.includes(id)),...bistProfileConfig.faults.filter(id=>!previousPriority.includes(id))];
     if(schema<3)bistBrowserPriority=moveConditionalFaultsLast(bistBrowserPriority);
     if(Array.isArray(saved.selected)){bistBrowserSelected=new Set(saved.selected);bistProfileConfig.defaults.filter(id=>!previousPriority.includes(id)).forEach(id=>bistBrowserSelected.add(id))}
-    if(saved.budget)$("bistBrowserBudget").value=saved.budget;
+    if(saved.budget)$("bistBrowserBudget").value=saved.womSchema? saved.budget:Math.min(100,saved.budget+FaultEngine.wom({dataWidth:+$("dataWidth").value,mode:$("womMode").value}).usedN-13);
     if(saved.attempts)$("bistBrowserAttempts").value=saved.attempts;
     delete saved.relation;Object.assign(saved,{prioritySchema:4,priority:bistBrowserPriority,selected:[...bistBrowserSelected]});localStorage.setItem(bistSettingsKey,JSON.stringify(saved));
   }catch{}
 }
 function saveBistBrowserSettings(){
   let saved={};try{saved=JSON.parse(localStorage.getItem(bistSettingsKey))||{}}catch{}
-  Object.assign(saved,{budget:+$("bistBrowserBudget").value,attempts:+$("bistBrowserAttempts").value,prioritySchema:4,priority:bistBrowserPriority,selected:[...bistBrowserSelected]});delete saved.relation;
+  Object.assign(saved,{womSchema:1,budget:+$("bistBrowserBudget").value,attempts:+$("bistBrowserAttempts").value,prioritySchema:4,priority:bistBrowserPriority,selected:[...bistBrowserSelected]});delete saved.relation;
   localStorage.setItem(bistSettingsKey,JSON.stringify(saved));
 }
 function bistDescriptorInstances(d,depth,width,relation){
@@ -92,22 +92,20 @@ function renderBistBrowserPriority(){
 function readConfig(){
   const c={}; ids.forEach(id=>{const e=$(id);c[id]=e.type==="checkbox"?e.checked:(e.type==="number"?Number(e.value):e.value.trim())});
   if(c.autoAddr){c.addrWidth=Math.max(1,Math.ceil(Math.log2(Math.max(2,c.depth))));$("addrWidth").value=c.addrWidth}
-  c.ceLow=true; c.weLow=true; c.maskLow=true;
+  c.ceLow=true; c.weLow=true; c.maskLow=true;c.paperLiteral=false;if(c.womMode!=="legacy")c.optimizeSequence=false;
   return c;
 }
 
-function womElements(c){
-  const tail = c.paperLiteral ? [
-    {d:0,o:[["r","00"],["w","01"],["r","01"]]},{d:0,o:[["r","01"],["w","10"],["r","10"]]},
-    {d:1,o:[["r","01"],["w","10"],["r","10"]]},{d:1,o:[["r","10"],["w","11"],["r","11"]]},{d:0,o:[["r","11"]]}
-  ] : [
-    {d:0,o:[["r","00"],["w","01"],["r","01"]]},{d:0,o:[["r","01"],["w","10"],["r","10"]]},
-    {d:1,o:[["r","10"],["w","01"],["r","01"]]},{d:1,o:[["r","01"],["w","11"],["r","11"]]},{d:0,o:[["r","11"]]}
-  ];
-  return [
-    {d:0,o:[["w","00"]]},{d:0,o:[["r","00"],["w","11"],["r","11"]]},{d:1,o:[["r","11"],["w","00"],["r","00"]]},
-    {d:1,o:[["r","00"],["w","11"],["r","11"]]},{d:1,o:[["r","11"],["w","00"]]},{d:0,o:[["r","00"]]},...tail
-  ];
+function womElements(c){return FaultEngine.wom({dataWidth:c.dataWidth,mode:c.womMode||"word"}).elements.map(e=>({d:e.direction==="down"?1:0,o:e.operations.map(op=>[op.kind,op.pattern])}))}
+function wordifyMethod(method,c){
+  const toEngine=elements=>elements.map(e=>({direction:e.d?"down":"up",operations:e.o.map(([kind,pattern])=>({kind,pattern}))}));
+  const toBuilder=elements=>elements.map(e=>({d:e.direction==="down"?1:0,o:e.operations.map(op=>[op.kind,op.pattern])}));
+  const width=c.dataWidth,mode=c.womMode||"word";
+  const raw=method.id==="custom-synth"&&customMarch?.baseElements?toBuilder(customMarch.baseElements):method.unitElements||method.elements;
+  const prepared=method.id==="custom-synth"&&customMarch?.wordOriented&&customMarch.womWidth===width&&customMarch.womMode===mode;
+  const a=prepared?{name:customMarch.name,elements:customMarch.elements,usedN:FaultEngine.countN(customMarch.elements),baseN:customMarch.baseN}:method.id==="wom26"||method.id==="custom-synth"&&customMarch?.sourceAlgorithmId==="Wom26"?FaultEngine.wom({dataWidth:width,mode}):FaultEngine.wordMarch({sequence:toEngine(raw),dataWidth:width,mode,name:method.baseName||method.name});
+  const elements=toBuilder(a.elements),converted=repeatedMethod({...method,baseName:a.name,baseShort:method.baseShort||method.short,unitElements:elements,unitCount:a.usedN,elements,count:a.usedN},method.repeat||1);
+  return {...converted,wordOriented:mode!=="legacy",womMode:mode,womWidth:width,baseN:a.baseN||13,baseElements:method.id==="wom26"?FaultEngine.wom({dataWidth:width,mode:"two-bit"}).elements:toEngine(repeatElements(raw,method.repeat||1))};
 }
 
 function repeatElements(elements,repeat){return Array.from({length:repeat},()=>elements.map(e=>({d:e.d,o:e.o.map(op=>[...op])}))).flat()}
@@ -130,7 +128,7 @@ function selectedAlgorithms(c){
     {d:0,o:[["w","1"],["w","0"],["r","0"],["w","1"],["w","1"],["r","1"],["r","1"]]}
   ]},c.repeatMarchCM));
   if(c.enableCustomMarch&&customMarch)list.push({id:"custom-synth",name:customMarch.name,short:`Custom ${customMarch.usedN}N`,count:customMarch.usedN,repeat:1,faults:Object.entries(customMarch.coverages||{}).filter(([,coverage])=>Number(coverage)>0).map(([id])=>id),deterministic:true,kind:"digital",elements:customMarch.elements.map(e=>({d:e.direction==="down"?1:0,o:e.operations.map(op=>[op.kind,op.pattern])}))});
-  return list;
+  return list.map(method=>wordifyMethod(method,c));
 }
 
 function fuseWomDirf(wom){
@@ -187,7 +185,7 @@ function validate(c){
   return errors;
 }
 
-function patExpr(p){return p==="0"||p==="00"?"PAT_00":p==="1"||p==="11"?"PAT_11":p==="01"?"PAT_01":"PAT_10"}
+function patExpr(p){if(p==="0"||p==="00")return "PAT_00";if(p==="1"||p==="11")return "PAT_11";if(p==="01")return "PAT_01";if(p==="10")return "PAT_10";const m=String(p).match(/^(!?)bg([1-9]\d*)$/);if(m)return `word_background(${m[2]}, ${m[1]?1:0})`;throw new Error(`Unsupported pattern ${p}`)}
 function decoderCases(a,opWidth){
   let s="";
   a.elements.forEach((e,i)=>{s+=`      ${i}: begin\n        elem_down = 1'b${e.d}; elem_ops = ${opWidth}'d${e.o.length};\n        case (op_idx)\n`;
@@ -199,7 +197,7 @@ function decoderCases(a,opWidth){
 function genCore(c,a){
 const elemWidth=Math.max(1,Math.ceil(Math.log2(Math.max(1,a.elements.length))));
 const opWidth=Math.max(4,Math.ceil(Math.log2(1+Math.max(0,...a.elements.map(element=>element.o.length)))));
-return `// Generated by ${bistProfileConfig.name} BIST IP Builder
+return `// Generated by ${bistProfileConfig.name} word-oriented BIST IP Builder
 // Algorithm: ${a.name}; nominal complexity: ${a.count}N
 // Language: Verilog-2001
 // BIST is a standalone controller. mem_* control pins are OUTPUTS.
@@ -223,6 +221,16 @@ module sttmram_bist_core #(
   localparam ELEM_WIDTH=${elemWidth};
   localparam [DATA_WIDTH-1:0] PAT_00={DATA_WIDTH{1'b0}};
   localparam [DATA_WIDTH-1:0] PAT_11={DATA_WIDTH{1'b1}};
+  // WOM backgrounds generated for DATA_WIDTH=${c.dataWidth}; regenerate when increasing it.
+  function [DATA_WIDTH-1:0] word_background;
+    input integer stride;
+    input integer inverted;
+    integer bit_index;
+    begin
+      for(bit_index=0;bit_index<DATA_WIDTH;bit_index=bit_index+1)
+        word_background[bit_index]=((bit_index/stride)%2)^inverted;
+    end
+  endfunction
   function [DATA_WIDTH-1:0] alt01;
     integer i;
     begin
@@ -373,6 +381,9 @@ endmodule
 `}
 
 function guide(c,a){return `${bistProfileConfig.name} BIST 整合說明
+測試方式：${c.womMode}；DATA_WIDTH 變大時需重新產生背景與 RTL。
+完整字寬 WOM 為衍生擴充，不是論文原始 26N。
+EMACS 原文 M2 方向與 M8 起始讀值不一致，參閱畫面來源說明。
 =======================
 
 選用方法：${a.methods.map(x=>x.name).join("、")}
@@ -382,7 +393,7 @@ function guide(c,a){return `${bistProfileConfig.name} BIST 整合說明
 節省：${a.savingsN}N（${a.baseCount?((a.savingsN/a.baseCount)*100).toFixed(1):"0.0"}%）
 實際名目操作：${a.count} × DEPTH = ${a.count*c.depth} 次 memory operations
 故障模型聯集：${a.faults.join(" · ") || "無"}
-模型種類 coverage：${a.faults.length}/9 = ${(a.faults.length/9*100).toFixed(1)}%
+核心宣告目標：${a.faults.filter(id=>bistProfileConfig.faults.includes(id)).length}/${faultUniverse.length} 類；非實際模擬 coverage
 
 Sequence 最佳化
 ----------------
@@ -391,7 +402,7 @@ ${a.optimized?a.rules.map((r,i)=>`${i+1}. ${r}`).join("\n"):"未套用合併規�
 
 Coverage 定義
 -------------
-這是 survey 中 9 類 cell-level fault model 的種類聯集，不是 fault-injection instance coverage。
+核心模型聯集僅為方法宣告目標。轉換後的實際 coverage 由 WOM 驗證／fault injection 計算。
 重複 fault 只計一次。若要得到實際 defect/fault-instance coverage，仍須建立 fault list、逐一注入並比較 golden 與 faulty response。
 
 純數位方法的限制
@@ -571,7 +582,7 @@ function setBistBrowserStatus(message,state="ready"){$("bistBrowserStatus").clas
 function renderBistBrowserCoverage(result,candidate){
   const colors={SAF:"#78a6d0",TF:"#8ab6a2",SWF:"#b7a36c",RDF:"#c99873",AF:"#9cb0c4",TRDF:"#8d98a3",CFwd:"#d29a9a",CFst:"#c69db7",CFid:"#b99191",CFin:"#a888ba",WDF:"#c47f88",TWF:"#9b8f9d",IRF:"#a996ce",RTF:"#c3ad6e",DRF:"#d7a17d",dIRF:"#7fb7bc",dRDF:"#69a5b5",dTF:"#82a7d1"};
   $("bistBrowserChart").innerHTML=`<div class="vertical-chart"><div class="vertical-axis"><span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span></div><div class="vertical-plot" style="--fault-count:${result.models.length}">${result.models.map(m=>{const value=m.coverage==null?null:Number(m.coverage),color=colors[m.id]||"#7899b7";return `<div class="vertical-column ${value==null?"na":""}" style="--fault-color:${color}" title="${escapeHtml(m.description)}"><strong>${value==null?"N/A":`${value.toFixed(1)}%`}</strong><div class="vertical-bar"><span style="height:${value==null?100:Math.max(0,Math.min(100,value))}%"></span></div><b>${escapeHtml(m.id)}</b><small>${value==null?"N/A":`${Number(m.detected).toLocaleString()}/${Number(m.injected).toLocaleString()}`}</small></div>`}).join("")}</div></div>`;
-  const summary=result.summary;$("bistBrowserOverall").innerHTML=`<strong>${summary.weightedCoverage==null?"—":`${Number(summary.weightedCoverage).toFixed(2)}%`}</strong><small>${escapeHtml(bistProfileConfig.name)} instance coverage</small>`;
+  const summary=result.summary;$("bistBrowserOverall").innerHTML=`<strong>${summary.weightedCoverage==null?"—":`${Number(summary.weightedCoverage).toFixed(2)}%`}</strong><small>single-cell / inter-word</small>`;
   $("bistBrowserSequence").innerHTML=`<div><span>完整 geometry 驗證結果</span><strong>${escapeHtml(candidate.name)}</strong><small>${candidate.usedN}N · ${candidate.elements.length} 個 March elements</small></div><code>${escapeHtml(synthSequenceText(candidate.elements))}</code>`;
 }
 function selectOnlyCustomMarch(){
@@ -591,12 +602,10 @@ async function runBistBrowserSearch(){
     const coverageTarget=$("bistCoverageTarget").valueAsNumber;
     const coverageTargets=FaultEngine.parseCoverageTargets($("bistCoverageOverrides").value);
     const operationCosts=c.useReady?{read:1,write:1}:{read:c.readLatency+1,write:c.writeLatency+1};
-    const seedConfig={...defaults,algoWom26:bistProfile!=="sram",algoDirf14:bistProfile!=="sram",algoMarchC:true,algoMarchCM:bistProfile!=="sram",paperLiteral:c.paperLiteral};
-    const seeds=selectedAlgorithms(seedConfig).map(method=>method.elements.map(element=>({
-      direction:element.d?"down":"up",operations:element.o.map(([kind,pattern])=>({kind,pattern}))
-    })));
+    const seedConfig={...defaults,dataWidth:c.dataWidth,womMode:c.womMode,algoWom26:bistProfile!=="sram",algoDirf14:bistProfile!=="sram",algoMarchC:true,algoMarchCM:bistProfile!=="sram",paperLiteral:c.paperLiteral};
+    const seeds=selectedAlgorithms(seedConfig).map(method=>method.baseElements);
     const search=await callBistBrowserWorker("searchMarch",{
-      maxN:budget,frontierLimit:attempts,faults,descriptorOverrides:browserDescriptorOverrides,
+      maxN:budget,frontierLimit:attempts,faults,descriptorOverrides:browserDescriptorOverrides,wordOriented:true,womMode:c.womMode,
       memory:{depth:c.depth,dataWidth:c.dataWidth},couplingRelation:"adjacent_address",
       maxInstances:updateBistBrowserLimit(c),coverageTarget,coverageTargets,operationCosts,seeds
     });
@@ -610,6 +619,8 @@ async function runBistBrowserSearch(){
       selectOnlyCustomMarch();
     }
     renderBistBrowserCoverage(candidate.result,candidate);
+    const womReport=await callBistBrowserWorker("simulateWom",{memory:{depth:c.depth,dataWidth:c.dataWidth},algorithm:candidate.name,sequence:candidate.elements,wordPrepared:true,womMode:c.womMode,faults,descriptorOverrides:browserDescriptorOverrides,maxInstances:updateBistBrowserLimit(c)});
+    WomView.render($("womReport"),womReport);
     render();
     const timing=c.useReady?" · Ready 模式依 N 比較":` · 約 ${(candidate.estimatedCost*c.depth).toLocaleString()} cycles`;
     setBistBrowserStatus(FaultEngine.searchStatus(candidate)+timing,"done");
@@ -618,11 +629,14 @@ async function runBistBrowserSearch(){
 }
 
 function render(){
-  const c=readConfig(),a=algorithm(c),errors=validate(c);
+  const c=readConfig();if(!Number.isInteger(c.dataWidth)||c.dataWidth<2||c.dataWidth>1024){$("validation").textContent="Data width 必須為 2–1024";$("validation").className="validation error";return}const a=algorithm(c),errors=validate(c);
   updateBistBrowserLimit(c);
   $("addrWidth").disabled=c.autoAddr;
-  $("paperLiteral").disabled=!c.algoWom26;
+  $("paperLiteral").disabled=true;$("paperLiteral").checked=false;
+  $("optimizeSequence").disabled=c.womMode!=="legacy";
+  const womInfo=FaultEngine.wom({dataWidth:c.dataWidth,mode:c.womMode});$("womAlgorithmName").textContent=womInfo.name;$("womModeNote").textContent=c.womMode==="legacy"?"歷史核心只供舊結果比較。":`所有方法都套用 ${womInfo.strides.length} 組 word 背景；轉換後 N 重新計算，inter／intra-word coverage 分開。`;
   $("enableCustomMarch").disabled=!customMarch;
+  for(const [id,name,base] of [["algoMarchC","March C−",10],["algoDirf14","dIRF March",14],["algoMarchCM","March CM",7]])$(id).closest("label").querySelector("strong").textContent=c.womMode==="legacy"?`${name} ${base}N`:`${name} 核心 ${base}N → WOM ${base+womInfo.usedN-13}N`;
   if(customMarch&&!synthesisResult)$("customMarchStatus").textContent=`已保存 ${customMarch.name} · score ${Number(customMarch.score).toFixed(1)}`;
   [["repeatWom26",c.algoWom26],["repeatDirf14",c.algoDirf14],["repeatMarchC",c.algoMarchC],["repeatMarchCM",c.algoMarchCM]].forEach(([id,enabled])=>$(id).disabled=!enabled);
   $("algoNote").className="note"+(c.paperLiteral&&c.algoWom26?" warn":"");
@@ -644,9 +658,9 @@ function renderCoverage(c,a){
   $("optimizerPanel").className="optimizer-panel "+(a.optimized?"active":"idle");
   $("optimizerPanel").innerHTML=`<div class="optimizer-score"><span>${a.optimized?"OPTIMIZED":"ORIGINAL"}</span><strong>${a.baseCount}N <i>→</i> ${a.count}N</strong><small>${a.savingsN}N saved · ${savedPct.toFixed(1)}%</small></div><div class="optimizer-rules">${a.rules.length?a.rules.map(r=>`<p>✓ ${r}</p>`).join(""):"<p>目前組合沒有可套用的共用 sequence 規則。</p>"}<small>正式定案前仍需以 fault injection 驗證 coverage 等價性。</small></div>`;
   $("coverageStats").innerHTML=`
-    <div><span>Covered models</span><strong>${covered.size} / ${faultUniverse.length}</strong></div>
-    <div><span>Deterministic digital</span><strong>${deterministic.size} / ${faultUniverse.length}</strong></div>
-    <div><span>Uncovered</span><strong>${faultUniverse.length-covered.size}</strong></div>
+    <div><span>Declared targets</span><strong>${covered.size} / ${faultUniverse.length}</strong></div>
+    <div><span>Digital targets</span><strong>${deterministic.size} / ${faultUniverse.length}</strong></div>
+    <div><span>Other models</span><strong>${faultUniverse.length-covered.size}</strong></div>
     <div><span>Complexity</span><strong>${a.count}N digital</strong></div>`;
   $("faultMatrix").innerHTML=faultUniverse.map(f=>{
     const hit=covered.has(f.id), det=deterministic.has(f.id);
@@ -718,11 +732,11 @@ function renderSequence(c,a){
   const covered=new Set(a.faults);
   const faultEntries=faultUniverse.map(f=>{
     const detail=faultExplanation(f,a),hit=covered.has(f.id);
-    const html=`<article class="detect-row ${hit?"hit":"miss"}"><div><strong>${f.id}</strong><span>${hit?"DETECTED":"NOT COVERED"}</span></div><p class="fault-definition"><b>Fault 說明</b>${detail.fault}</p><p class="detect-method"><b>偵測方式</b>${detail.detect}</p><small>${detail.refs.length?`Sequence evidence: ${detail.refs.join(" · ")}`:"目前沒有對應的純數位 sequence"}</small></article>`;
+    const html=`<article class="detect-row ${hit?"hit":"miss"}"><div><strong>${f.id}</strong><span>${hit?"DECLARED TARGET":"VERIFY WITH SIMULATION"}</span></div><p class="fault-definition"><b>Fault 說明</b>${detail.fault}</p><p class="detect-method"><b>偵測方式</b>${detail.detect}</p><small>${detail.refs.length?`Sequence evidence: ${detail.refs.join(" · ")}`:"目前沒有對應的純數位 sequence"}</small></article>`;
     return {id:f.id,name:f.name,hit,html};
   });
   faultCardHtmlById=Object.fromEntries(faultEntries.map(x=>[x.id,x.html]));
-  $("faultNameGrid").innerHTML=faultEntries.map(x=>`<button type="button" class="fault-name-btn ${x.hit?"hit":"miss"}${selectedFaultId===x.id?" active":""}" data-fault="${x.id}" aria-expanded="${selectedFaultId===x.id}"><strong>${x.id}</strong><span>${x.name}</span><i>${x.hit?"已涵蓋":"未涵蓋"}</i></button>`).join("");
+  $("faultNameGrid").innerHTML=faultEntries.map(x=>`<button type="button" class="fault-name-btn ${x.hit?"hit":"miss"}${selectedFaultId===x.id?" active":""}" data-fault="${x.id}" aria-expanded="${selectedFaultId===x.id}"><strong>${x.id}</strong><span>${x.name}</span><i>${x.hit?"宣告目標":"待驗證"}</i></button>`).join("");
   $("faultDialogMap").innerHTML=faultEntries.map(x=>x.html).join("");
   renderSelectedFault();
 }
@@ -769,7 +783,8 @@ initializeBistProfile();loadBistBrowserSettings();bistBrowserPriority=bistBrowse
 
 function initializeBistProfile(){
   MemoryProfiles.set(bistProfile);MemoryProfiles.links(bistProfile);
-  $("bistMemoryProfile").value=bistProfile;
+  $("bistMemoryProfile").value=bistProfile;$("womMode").value=MemoryProfiles.read("wom-mode",bistProfile,"word");
+  $("womMode").onchange=()=>{MemoryProfiles.write("wom-mode",bistProfile,$("womMode").value);WomView.render($("womReport"),null);render()};
   $("bistProfileNote").textContent=bistProfileConfig.note;
   $("bistProfileSources").innerHTML=MemoryProfiles.sources(bistProfile);
   document.querySelectorAll('[data-profile-name]').forEach(e=>e.textContent=bistProfileConfig.name);
@@ -784,3 +799,14 @@ function initializeBistProfile(){
     const url=new URL(location.href);url.searchParams.set("profile",$("bistMemoryProfile").value);url.searchParams.delete("custom");location.href=url.href;
   };
 }
+
+$("verifyWomBtn").onclick=async()=>{
+ const button=$("verifyWomBtn");button.disabled=true;
+ try{const c=readConfig(),a=algorithm(c);if(validate(c).length)throw new Error(validate(c)[0]);button.textContent="WOM 驗證中…";
+ const sequence=a.elements.map(e=>({direction:e.d?"down":"up",operations:e.o.map(([kind,pattern])=>({kind,pattern}))}));
+ const report=await callBistBrowserWorker("simulateWom",{memory:{depth:c.depth,dataWidth:c.dataWidth},sequence,wordPrepared:true,womMode:c.womMode,algorithm:a.name,faults:bistBrowserPriority.filter(id=>bistBrowserSelected.has(id)),maxInstances:updateBistBrowserLimit(c),descriptorOverrides:browserDescriptorOverrides});
+ WomView.render($("womReport"),report);
+ }catch(error){$("womReport").hidden=false;$("womReport").textContent=error.message}finally{button.disabled=false;button.textContent="驗證目前序列與 intra-word"}
+};
+
+["depth","dataWidth"].forEach(id=>$(id).addEventListener("input",()=>WomView.render($("womReport"),null)));

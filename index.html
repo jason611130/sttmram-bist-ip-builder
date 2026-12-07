@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="description" content="設定 STT-MRAM 介面與 March 演算法，產生獨立的 Verilog-2001 BIST IP。" />
   <title>STT-MRAM BIST IP Builder</title>
-  <link rel="stylesheet" href="styles.css?v=2.39.0" />
+  <link rel="stylesheet" href="styles.css?v=2.40.0" />
   <link rel="stylesheet" href="help.css?v=2.30.0" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark">M</span><div><strong><span data-profile-name>STT-MRAM</span> BIST</strong><small>IP Builder</small></div></div>
     <nav class="site-nav" aria-label="主要功能"><a class="active" href="index.html">BIST Builder</a><a href="fault-simulator.html">Fault Simulator</a></nav>
-    <div class="status"><span class="dot"></span> Verilog-2001 generator <span class="version">v2.39</span></div>
+    <div class="status"><span class="dot"></span> Verilog-2001 generator <span class="version">v2.40</span></div>
   </header>
 
   <main>
@@ -39,16 +39,16 @@
       <section class="algorithms-panel" aria-labelledby="algorithmsTitle">
         <h2 id="algorithmsTitle" class="section-title">Test algorithms（可複選）</h2>
         <div class="algorithm-picker">
-          <label class="algo-card recommended"><input id="algoWom26" type="checkbox" checked /><span class="algo-copy"><strong>WOM March 26N</strong><small>SAF · TF · RDF · IRF · CFwd</small><a class="paper-link" href="https://doi.org/10.1109/TEST.2016.7805834" target="_blank" rel="noopener" onclick="event.stopPropagation()">Yoon et al., EMACS 2016 ↗</a></span><span class="algo-repeat" onclick="event.stopPropagation()"><small>次數</small><input id="repeatWom26" type="number" min="1" max="20" value="1" aria-label="WOM March 執行次數"></span><span class="algo-kind digital">Digital</span></label>
+          <label class="algo-card recommended"><input id="algoWom26" type="checkbox" checked /><span class="algo-copy"><strong id="womAlgorithmName">WOM（依 word width 展開）</strong><small>SAF · TF · RDF · IRF · CFwd</small><a class="paper-link" href="https://doi.org/10.1109/TEST.2016.7805834" target="_blank" rel="noopener" onclick="event.stopPropagation()">Yoon et al., EMACS 2016 ↗</a></span><span class="algo-repeat" onclick="event.stopPropagation()"><small>次數</small><input id="repeatWom26" type="number" min="1" max="20" value="1" aria-label="WOM March 執行次數"></span><span class="algo-kind digital">Digital</span></label>
           <label class="algo-card"><input id="algoDirf14" type="checkbox" /><span class="algo-copy"><strong>dIRF March 14N</strong><small>dIRF（連續讀取觸發）</small><a class="paper-link" href="https://doi.org/10.1109/TEST.2018.8624725" target="_blank" rel="noopener" onclick="event.stopPropagation()">Nair et al., ITC 2018 ↗</a></span><span class="algo-repeat" onclick="event.stopPropagation()"><small>次數</small><input id="repeatDirf14" type="number" min="1" max="20" value="1" aria-label="dIRF March 執行次數"></span><span class="algo-kind digital">Digital</span></label>
           <label class="algo-card"><input id="algoMarchC" type="checkbox" /><span class="algo-copy"><strong>March C− 10N</strong><small>SAF · TF 基礎檢查</small><a class="paper-link" href="https://doi.org/10.1109/54.199799" target="_blank" rel="noopener" onclick="event.stopPropagation()">van de Goor, 1993 ↗</a></span><span class="algo-repeat" onclick="event.stopPropagation()"><small>次數</small><input id="repeatMarchC" type="number" min="1" max="20" value="1" aria-label="March C minus 執行次數"></span><span class="algo-kind digital">Digital</span></label>
           <label class="algo-card new-method"><input id="algoMarchCM" type="checkbox" /><span class="algo-copy"><strong>March CM 7N</strong><small>SAF · TF · IRF；部分 W1DF／dR1DFU 不計入完整 dIRF coverage</small><a class="paper-link" href="https://mc.spacejournal.cn/article/doi/10.19304/J.ISSN1000-7180.2022.0385" target="_blank" rel="noopener" onclick="event.stopPropagation()">Yang et al., 2023 ↗</a></span><span class="algo-repeat" onclick="event.stopPropagation()"><small>次數</small><input id="repeatMarchCM" type="number" min="1" max="20" value="1" aria-label="March CM 執行次數"></span><span class="algo-kind digital">Digital</span></label>
         </div>
         <div class="algorithm-options">
-          <label class="check compact"><input id="paperLiteral" type="checkbox" /><span>WOM 使用論文原文 sequence（會顯示一致性警告）</span></label>
+          <input id="paperLiteral" type="checkbox" hidden disabled /><label>所有演算法的測試方式<select id="womMode"><option value="word">完整字寬 WOM（衍生擴充）</option><option value="two-bit">2-bit WOM（最小校正）</option><option value="legacy">歷史原始核心（不做 WOM 轉換）</option></select><small id="womModeNote"></small></label><button id="verifyWomBtn" type="button">驗證目前序列與 intra-word</button>
           <label class="check optimizer-toggle"><input id="optimizeSequence" type="checkbox" checked /><span><strong>Coverage-aware 最佳化</strong><small>移除被涵蓋的測試，並融合相容 March elements</small></span></label>
         </div>
-        <div id="algoNote" class="note"></div>
+        <div id="algoNote" class="note"></div><section id="womReport" class="wom-report" hidden></section>
         <section class="custom-march-builder" aria-labelledby="customMarchTitle" hidden>
           <div class="custom-march-head"><div><p class="step">HYBRID TAGS SEARCH</p><h3 id="customMarchTitle">Coverage＋Descriptor Progress TAGS</h3><p>以 coverage contribution／dominance 為主，同時保留 dynamic fault 的 SETUP、PROGRESS 與 ACTIVATED 路徑。</p></div><span>LOCAL ENGINE</span></div>
           <div class="custom-march-controls">
@@ -107,16 +107,16 @@
         <div class="panel-heading"><div><p class="step">02 / REVIEW & EXPORT</p><h2>產生結果</h2></div><div id="validation" class="validation ok">參數有效</div></div>
         <div class="summary" id="summary"></div>
         <section class="coverage-panel" aria-labelledby="coverageTitle">
-          <div class="coverage-head"><div><p class="step">FAULT MODEL UNION</p><h3 id="coverageTitle">Fault coverage</h3></div><div id="coverageRing" class="coverage-ring"><strong id="coveragePercent">0%</strong><small>類別覆蓋</small></div></div>
+          <div class="coverage-head"><div><p class="step">FAULT MODEL UNION</p><h3 id="coverageTitle">核心宣告目標</h3></div><div id="coverageRing" class="coverage-ring"><strong id="coveragePercent">0%</strong><small>目標比例</small></div></div>
           <div id="optimizerPanel" class="optimizer-panel"></div>
           <div id="coverageStats" class="coverage-stats"></div>
           <div id="faultMatrix" class="fault-matrix"></div>
-          <p class="coverage-note">此處計算的是目前模式的故障模型「種類聯集」，不是 fault-injection instance coverage。相同 fault 被多個演算法涵蓋時只計一次。</p>
+          <p class="coverage-note">種類聯集僅描述核心方法宣告的目標。轉換後的實際能力，請執行 WOM 驗證；single-cell／inter-word 與 intra-word 分開報告。</p>
         </section>
         <section class="bist-browser-coverage coverage-results" aria-labelledby="bistBrowserCoverageTitle">
           <div class="coverage-result-head"><div><p class="step">03 / DESCRIPTOR BEAM SEARCH</p><h2 id="bistBrowserCoverageTitle">March 搜尋與 Fault Coverage</h2><p>依 BIST 讀寫週期排序，使用完整 memory geometry 驗證各 fault 的 coverage 目標。</p></div><div id="bistBrowserOverall" class="overall-score"><strong>—</strong><small>full-geometry instance coverage</small></div></div>
           <fieldset class="coverage-search-controls"><legend>Custom March</legend><div class="coverage-control-grid">
-            <label>Maximum N<input id="bistBrowserBudget" type="number" min="1" max="100" value="12"></label>
+            <label>Maximum N<input id="bistBrowserBudget" type="number" min="1" max="100" value="100"></label>
             <label>每層候選上限<input id="bistBrowserAttempts" type="number" min="10" max="1000" step="10" value="200"></label>
             <label>Coverage 預設目標 (%)<input id="bistCoverageTarget" type="number" min="0" max="100" step="any" value="100"></label>
             <label>個別 Fault 目標<input id="bistCoverageOverrides" type="text" placeholder="AF=90, dIRF=100"></label>
@@ -180,8 +180,9 @@
     </section>
   </main>
   <footer><span>STT-MRAM BIST IP Builder</span><span>Digital March algorithms · fault-union coverage · RTL export</span></footer>
-  <script src="fault-engine.js?v=2.39.0"></script>
-  <script src="memory-profiles.js?v=2.39.0"></script>
-  <script src="app.js?v=2.39.0"></script>
+  <script src="fault-engine.js?v=2.40.0"></script>
+  <script src="memory-profiles.js?v=2.40.0"></script>
+  <script src="wom-view.js?v=2.40.0"></script>
+  <script src="app.js?v=2.40.0"></script>
 </body>
 </html>

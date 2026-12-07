@@ -110,8 +110,117 @@
     if(!faults.length)throw new Error("至少選擇一個 fault descriptor");
     return {...request,faults,descriptorOverrides:profileOverrides(request.profile,request.descriptorOverrides)};
   }
-  const bit=(p,b)=>p==="0"||p==="00"?0:p==="1"||p==="11"?1:p==="01"?(b&1):1-(b&1);
+  function bit(p,b){
+    if(p==="0"||p==="00")return 0;if(p==="1"||p==="11")return 1;
+    if(p==="01")return b&1;if(p==="10")return 1-(b&1);
+    const group=String(p).match(/^(!?)bg([1-9]\d*)$/);
+    if(group)return (Math.floor(b/Number(group[2]))&1)^Number(Boolean(group[1]));
+    throw new Error(`Unsupported data background: ${p}`);
+  }
+  function invertPattern(p){return ({"0":"1","1":"0","00":"11","11":"00","01":"10","10":"01"})[p]||(p.startsWith("!")?p.slice(1):"!"+p)}
+  function validateMarch({memory,sequence}){
+    const width=Number(memory?.dataWidth),depth=Number(memory?.depth||2);
+    if(!Number.isInteger(width)||width<2||width>1024)throw new Error("Data width 必須為 2–1024");
+    // Word backgrounds are address-independent; every word starts/ends each
+    // element in the same state. One symbolic word suffices for this check.
+    const state=Array(width).fill(null);let operations=0;
+    for(let ei=0;ei<(sequence||[]).length;ei++)for(let oi=0;oi<sequence[ei].operations.length;oi++){
+      const op=sequence[ei].operations[oi];operations++;
+      for(let b=0;b<width;b++){
+        const expected=bit(String(op.pattern||"0"),b);
+        if(op.kind==="w"||op.kind==="ws")state[b]=expected;
+        else if(op.kind==="r"&&state[b]!==expected)return {valid:false,element:ei,operation:oi,address:sequence[ei].direction==="down"?depth-1:0,bit:b,expected,actual:state[b],reason:state[b]===null?"Read before initialization":"Fault-free read mismatch"};
+      }
+    }
+    return {valid:Boolean(sequence?.length),operations};
+  }
+  function wom({dataWidth=2,mode="word"}={}){
+    if(!Number.isInteger(dataWidth)||dataWidth<2||dataWidth>1024)throw new Error("WOM data width 必須為 2–1024");
+    if(!["word","two-bit","legacy"].includes(mode))throw new Error("Unknown WOM mode");
+    const el=(direction,ops)=>({direction,operations:ops.map(([kind,pattern])=>({kind,pattern}))});
+    // EMACS §III-D has contradictory M2 arrows in its two listings. Use the
+    // explicitly numbered M2 (up). Its M8 read mismatches the M7 final state;
+    // change only that expected read, retaining M8's same-value write to 10.
+    const elements=[el("up",[["w","00"]]),el("up",[["r","00"],["w","11"],["r","11"]]),el("up",[["r","11"],["w","00"],["r","00"]]),el("down",[["r","00"],["w","11"],["r","11"]]),el("down",[["r","11"],["w","00"]]),el("up",[["r","00"]])];
+    const strides=[];for(let stride=1;stride<(mode==="word"?dataWidth:2);stride*=2)strides.push(stride);
+    strides.forEach((stride,index)=>{
+      const p=stride===1?"01":`bg${stride}`,q=invertPattern(p);
+      const tail=[el("up",[["r","00"],["w",p],["r",p]]),el("up",[["r",p],["w",q],["r",q]]),el("down",[["r",q],["w",q],["r",q]]),el("down",[["r",q],["w","11"],["r","11"]]),el("up",[["r","11"]])];
+      // Alternate the polarity of subsequent phases: the previous phase's
+      // final all-1/all-0 background becomes the next phase's starting value.
+      if(index&1)for(const e of tail)for(const op of e.operations)op.pattern=invertPattern(op.pattern);
+      elements.push(...tail);
+    });
+    if(mode==="legacy"){
+      elements[2].direction="down";
+      elements[8]=el("down",[["r","10"],["w","01"],["r","01"]]);
+      elements[9]=el("down",[["r","01"],["w","11"],["r","11"]]);
+    }
+    const usedN=elements.reduce((n,e)=>n+e.operations.length,0);
+    const validation=validateMarch({memory:{depth:2,dataWidth},sequence:elements});
+    if(!validation.valid)throw new Error("Internal WOM sequence inconsistency");
+    const literal=clone(elements.slice(0,11));literal[2].direction="up";literal[8]=el("down",[["r","01"],["w","10"],["r","10"]]);literal[9]=el("down",[["r","10"],["w","11"],["r","11"]]);
+    return {name:mode==="legacy"?"WOM 舊版 26N（歷史比較）":mode==="two-bit"?"WOM EMACS 26N（最小校正）":`WOM 全字寬背景 ${usedN}N（衍生擴充）`,elements,usedN,dataWidth,mode,strides,validation,
+      source:"https://doi.org/10.1109/TEST.2016.7805834",sourceSection:"III-D, p. 3",literalValidation:validateMarch({memory:{depth:2,dataWidth},sequence:literal}),
+      notes:[mode==="legacy"?"歷史模式保留 v2.39 的 M2、M8、M9，不作為原文忠實重現。":"M2 採原文逐項列式的上行方向；原文另一列式為下行。",mode==="legacy"?"此模式僅用於重現先前比較表數據。":"M8 僅將起始 r01 改為 r10，保留 w10 同值寫入；並非已確認的作者勘誤。",mode==="word"?"全字寬模式為本工具的衍生擴充：13N inter-word 前段＋每組背景 13N。":"26N 僅含 2-bit 週期背景，不代表任意字寬所有 bit pair 都已區分。","每個背景對每一 address 完整寫／讀；N 為每 word 的 operation 數。"]};
+  }
+  function simulateWom(request){
+    const width=Number(request.memory?.dataWidth),mode=request.womMode||"word";
+    const algorithm=request.sequence?(request.wordPrepared?{name:request.algorithm||"Word-oriented March",elements:clone(request.sequence),usedN:countN(request.sequence),dataWidth:width,mode,strides:wom({dataWidth:width,mode}).strides,notes:["此序列已完成 word-oriented 轉換；不重複加入背景。"],source:"https://doi.org/10.1109/TEST.2016.7805834"}:wordMarch({sequence:request.sequence,dataWidth:width,mode,name:request.algorithm})):wom({dataWidth:width,mode});
+    if(request.wordPrepared){algorithm.notes.push(...wom({dataWidth:width,mode}).notes);if(mode==="legacy")algorithm.strides=[...new Set(algorithm.elements.flatMap(e=>e.operations).filter(o=>["01","10"].includes(o.pattern)).map(()=>1))]}
+    const validation=validateMarch({memory:request.memory,sequence:algorithm.elements});
+    if(!validation.valid)throw new Error(`無故障讀值不一致：M${validation.element} / operation ${validation.operation} / B${validation.bit}`);
+    const prepared={...request,profile:request.profile||"sttmram",sequence:algorithm.elements,algorithm:algorithm.name,operationComplexity:`${algorithm.usedN}N`};
+    const interWord=simulate(prepared);
+    const overrides=profileOverrides(prepared.profile,request.descriptorOverrides);
+    const coupling=Object.values(overrides).filter(d=>d.id!=="AF"&&d.roles?.includes("AGR")&&interWord.models.some(m=>m.id===d.id));
+    const intraWordModels=coupling.map(descriptor=>{
+      if(descriptor.ramsesVariants)return {id:descriptor.id,status:"unsupported",reason:"自訂模型的位置由 SPT 定義；不自動改寫成 intra-word 模型。"};
+      const depth=Number(request.memory.depth),width=algorithm.dataWidth,max=depth*width*(width-1)*descriptor.variants.length;
+      return simulateDescriptor({...descriptor,description:"同一 word 所有有向 bit pair 的內建數位行為模型。",relation:"same_word_all"},depth,width,algorithm.elements,null,max);
+    });
+    const count=intraWordModels.reduce((n,m)=>n+(m.injected||0),0),detected=intraWordModels.reduce((n,m)=>n+(m.detected||0),0);
+    const intraWord={status:count?"complete":"not-applicable",injected:count,detected,coverage:count?detected/count*100:null,reason:count?undefined:"未選可執行 coupling 模型"};
+    return {algorithm,interWord,intraWord,intraWordModels,scope:"inter-word 與 intra-word 分開報告；intra-word 為所選內建 coupling 行為在同 word 所有有向 bit pair 的數位模擬，非完整物理缺陷重現。"};
+  }
+  function wordMarch({sequence,dataWidth,mode="word",name="March"}){
+    const baseElements=clone(sequence||[]),check=validateMarch({memory:{dataWidth},sequence:baseElements});
+    if(!check.valid)throw new Error(`核心序列無故障讀值不一致：M${check.element} / operation ${check.operation}`);
+    const suite=wom({dataWidth,mode}),elements=clone(baseElements);
+    if(mode!=="legacy"){
+      const writes=baseElements.flatMap(e=>e.operations).filter(o=>o.kind==="w"||o.kind==="ws"),last=writes.at(-1)?.pattern;
+      const values=Array.from({length:dataWidth},(_,b)=>bit(last,b));
+      const uniform=values.every(v=>v===values[0]);
+      if(!uniform)elements.push({direction:"up",operations:[{kind:"w",pattern:"0"}]});
+      const tail=clone(suite.elements.slice(6));
+      if(uniform&&values[0]===1)for(const e of tail)for(const op of e.operations)op.pattern=invertPattern(op.pattern);
+      elements.push(...tail);
+    }
+    const validation=validateMarch({memory:{dataWidth},sequence:elements});
+    if(!validation.valid)throw new Error("WOM conversion produced inconsistent reads");
+    const usedN=countN(elements),baseN=countN(baseElements);
+    return {...suite,name:mode==="legacy"?`${name}（歷史核心）`:`${name} → WOM ${usedN}N`,elements,baseElements,usedN,baseN,intraN:usedN-baseN,validation,wordOriented:mode!=="legacy",notes:[`核心 ${baseN}N＋word-oriented 背景 ${usedN-baseN}N。`,"所有方法套用相同背景流程；轉換後 N 重新計數。",...suite.notes]};
+  }
+  function searchWom(request){
+    const width=Number(request.memory?.dataWidth),mode=request.womMode||"word";
+    const overhead=mode==="legacy"?0:wom({dataWidth:width,mode}).usedN-13;
+    const maximum=request.maxN;
+    if(maximum<overhead+1)throw new Error(`此 word width 的 WOM 背景需要 ${overhead}N；Maximum N 至少 ${overhead+1}N（包含核心）。`);
+    const convert=elements=>wordMarch({sequence:elements,dataWidth:width,mode,name:"Custom March"});
+    const snapshot=c=>{if(!c)return null;const a=convert(c.elements);return {...c,basis:"wom-pending",targetMet:false,baseN:c.usedN,usedN:a.usedN,elements:a.elements,estimatedCost:a.elements.reduce((sum,e)=>sum+e.operations.reduce((n,o)=>n+(o.kind==="r"?(request.operationCosts?.read||1):(request.operationCosts?.write||1)),0),0)}};
+    const result=searchMarch({...request,maxN:maximum-overhead,onProgress:typeof request.onProgress==="function"?p=>request.onProgress({...p,stage:p.stage==="complete"?"verifying":p.stage,maxN:maximum,n:p.n?Math.min(maximum,p.n+overhead):0,bestN:p.bestN==null?null:p.bestN+overhead,solutionN:p.solutionN==null?null:p.solutionN+overhead,leadingCandidate:snapshot(p.leadingCandidate),verifyingCandidate:snapshot(p.verifyingCandidate),bestVerifiedCandidate:snapshot(p.bestVerifiedCandidate)}):undefined});
+    const candidates=result.candidates.map(c=>{
+      const a=convert(c.elements),full=simulate({...request,sequence:a.elements,algorithm:a.name,operationComplexity:`${a.usedN}N`});
+      const unavailable=full.models.filter(m=>["unsupported","not-applicable"].includes(m.status)).map(m=>m.id);
+      const unmet=full.models.filter(m=>!unavailable.includes(m.id)&&(m.status!=="complete"||!m.injected||m.detected<Math.ceil((request.coverageTargets?.[m.id]??request.coverageTarget??100)*m.injected/100-1e-8))).map(m=>m.id);
+      const met=!unmet.length&&full.models.some(m=>m.status==="complete"&&m.injected>0);
+      return {...c,...snapshot(c),basis:"full-geometry",targetMet:met,met,unmet,unavailable,name:`Word-oriented March ${a.usedN}N · Candidate ${c.rank}`,wordOriented:mode!=="legacy",womMode:mode,womWidth:width,baseElements:a.baseElements,baseN:a.baseN,intraN:a.intraN,result:full,coverages:Object.fromEntries(full.models.map(m=>[m.id,m.coverage]))};
+    }).filter(c=>c.usedN<=maximum);
+    if(typeof request.onProgress==="function")request.onProgress({stage:"complete",maxN:maximum,n:result.stoppedAtN+overhead,solutionN:candidates[0]?.usedN,targetMet:Boolean(candidates[0]?.met),leadingCandidate:candidates[0],frontierLimit:request.frontierLimit??16,evaluatedCandidates:result.evaluatedCandidates,verifiedCandidates:candidates.length,elapsedSeconds:result.elapsedSeconds,kept:candidates.length});
+    return {...result,candidates,maxN:maximum,stoppedAtN:result.stoppedAtN+overhead,wordOriented:mode!=="legacy",intraN:overhead};
+  }
   function* roleMaps(depth,width,relation){
+    if(relation==="same_word_all"){for(let a=0;a<depth;a++)for(let b=0;b<width;b++)for(let v=0;v<width;v++)if(b!==v)yield {AGR:[a,b],VTM:[a,v]};return}
     if(relation==="single"){for(let a=0;a<depth;a++)for(let b=0;b<width;b++)yield {VTM:[a,b]};return}
     if(relation==="same_word_adjacent"){for(let a=0;a<depth;a++)for(let b=0;b<width-1;b++){yield {AGR:[a,b],VTM:[a,b+1]};yield {AGR:[a,b+1],VTM:[a,b]}}return}
     if(relation==="adjacent_address"){for(let a=0;a<depth-1;a++)for(let b=0;b<width;b++){yield {AGR:[a,b],VTM:[a+1,b]};yield {AGR:[a+1,b],VTM:[a,b]}}return}
@@ -262,10 +371,11 @@
     if(!d.supported)return {id:d.id,name:d.name,description:d.description,status:"unsupported",reason:d.unsupported_reason,injected:0,detected:0,undetected:0,coverage:null};
     if(d.required_operation&&!elements.some(element=>(element.operations||[]).some(operation=>operation.kind===d.required_operation)))return {id:d.id,name:d.name,description:d.description,status:"not-applicable",reason:d.not_applicable_reason||`需要 ${d.required_operation} operation。`,injected:0,activated:0,detected:0,undetected:0,coverage:null};
     const relation=d.relation;
-    const maps=[...roleMaps(depth,width,relation)],total=maps.length*d.variants.length;
+    const multiplicity=relation==="same_word_all"&&!includeDescriptorStates?depth:1;
+    const maps=[...roleMaps(multiplicity>1?1:depth,width,relation)],total=maps.length*d.variants.length*multiplicity;
     if(total>maxInstances)return {id:d.id,name:d.name,description:d.description,status:"limit",reason:`${total.toLocaleString()} instances 超過 ${maxInstances.toLocaleString()} 上限。`,injected:total,activated:0,detected:0,undetected:total,coverage:null};
     let detected=0,activated=0,first=null;const instanceStates=[],terminalStates=[];
-    for(const variant of d.variants)for(const roles of maps){const r=simulateInstance(d,variant,roles,elements);if(r.activated)activated++;if(r.detected){detected++;if(!first)first=r.witness}if(includeDescriptorStates){instanceStates.push(r.descriptorState.rank);terminalStates.push(r.detected?"D":r.terminalKey)}}
+    for(const variant of d.variants)for(const roles of maps){const r=simulateInstance(d,variant,roles,elements);if(r.activated)activated+=multiplicity;if(r.detected){detected+=multiplicity;if(!first)first=r.witness}if(includeDescriptorStates){instanceStates.push(r.descriptorState.rank);terminalStates.push(r.detected?"D":r.terminalKey)}}
     const result={id:d.id,name:d.name,description:d.description,status:"complete",relation,injected:total,activated,detected,undetected:total-detected,coverage:total?Math.round(detected/total*1e8)/1e6:null,first_detection:first};
     if(includeDescriptorStates){
       result.instanceStates=instanceStates;
@@ -808,5 +918,5 @@
     const unavailable=candidate.unavailable.length?` · N/A：${candidate.unavailable.join("、")}`:"";
     return `${outcome} · ${candidate.usedN}N · 成本 ${candidate.estimatedCost}／address${unavailable}`;
   }
-  return {descriptors:clone(descriptors),sramFaults:[...sramFaults],sramBaselineOverrides,memoryProfiles:clone(memoryProfiles),profileDescriptors,profileOverrides,profileGroup,simulate,synthesize,searchMarch,parseCoverageTargets,searchStatus,analyze,optimize,countN,groupMarchElements};
+  return {descriptors:clone(descriptors),sramFaults:[...sramFaults],sramBaselineOverrides,memoryProfiles:clone(memoryProfiles),profileDescriptors,profileOverrides,profileGroup,patternBit:bit,validateMarch,wom,wordMarch,simulateWom,searchWom,simulate,synthesize,searchMarch,parseCoverageTargets,searchStatus,analyze,optimize,countN,groupMarchElements};
 });

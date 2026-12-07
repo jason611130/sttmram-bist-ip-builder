@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="在瀏覽器內使用 TAGS 搜尋 March test 並計算 STT-MRAM fault coverage。">
   <title>Memory Fault Simulator</title>
-  <link rel="stylesheet" href="styles.css?v=2.39.0">
+  <link rel="stylesheet" href="styles.css?v=2.40.0">
 </head>
 <body class="simulator-page">
   <header class="topbar">
     <a class="brand" href="index.html"><span class="brand-mark">M</span><div><strong><span data-profile-name>STT-MRAM</span> BIST</strong><small>Fault Simulator</small></div></a>
     <nav class="site-nav" aria-label="主要功能"><a href="index.html">BIST Builder</a><a class="active" href="fault-simulator.html">Fault Simulator</a></nav>
-    <div class="status"><span class="dot"></span> Browser Worker <span class="version">v2.39</span></div>
+    <div class="status"><span class="dot"></span> Browser Worker <span class="version">v2.40</span></div>
   </header>
 
   <main class="sim-main">
@@ -25,7 +25,7 @@
         <div class="panel-heading"><div><p class="step">01 / MEMORY SETTINGS</p><h2>Memory 設定</h2></div></div>
         <fieldset><legend>Datasheet geometry</legend><div class="grid2"><label>Memory depth<input id="simDepth" type="number" min="2" max="65536" value="256"></label><label>Data width<input id="simWidth" type="number" min="2" max="1024" value="32"></label></div></fieldset>
         <label>測試模型<select id="simMemoryProfile"><option value="sram">SRAM 專用模型</option><option value="sttmram">STT-MRAM 專用模型</option></select></label>
-        <p id="simProfileNote" class="profile-note"></p><p id="simProfileSources" class="profile-sources"></p>
+        <p id="simProfileNote" class="profile-note"></p><p id="simProfileSources" class="profile-sources"></p><label>所有演算法的測試方式<select id="simWomMode"><option value="word">完整字寬 WOM（衍生擴充）</option><option value="two-bit">2-bit WOM（最小校正）</option><option value="legacy">歷史原始核心（不做 WOM 轉換）</option></select></label><p id="simWomNote" class="profile-note"></p>
       </aside>
 
       <section class="priority-panel">
@@ -50,7 +50,7 @@
         <fieldset id="searchModePanel" class="coverage-search-controls">
           <legend>Custom March 搜尋</legend>
           <div class="coverage-control-grid">
-            <label>Maximum N<input id="simBudget" type="number" min="1" max="100" value="12"></label>
+            <label>Maximum N<input id="simBudget" type="number" min="1" max="100" value="100"></label>
             <label>每層保留最佳候選數<input id="simAttempts" type="number" min="10" max="1000" step="1" value="16"></label>
             <label>Coverage 預設目標 (%)<input id="simCoverageTarget" type="number" min="0" max="100" step="any" value="100"></label>
             <label>個別 Fault 目標<input id="simCoverageOverrides" type="text" placeholder="AF=90, dIRF=100"></label>
@@ -91,6 +91,7 @@
         <div class="run-full"><div><strong>用 datasheet geometry 逐一注入並驗證</strong><small id="fullRunHint">搜尋時會自動計算；修改參數後可在此重新驗證。</small></div><button id="simulateBtn" class="accent" type="button" disabled>重新計算 Fault Coverage</button></div>
       </section>
 
+      <section id="simWomReport" class="wom-report sim-wide" hidden></section>
       <section class="simulation-animation sim-wide" aria-labelledby="animationTitle">
         <div class="panel-heading animation-heading"><div><p class="step">06 / FAULT REPLAY</p><h2 id="animationTitle">Fault Simulation 動畫</h2><small>重播一個代表性 fault instance，完整 coverage 仍由 full-geometry simulation 計算。</small></div><div class="animation-selectors"><label>Fault<select id="animationFault" disabled></select></label><label>Variant<select id="animationVariant" disabled></select></label></div></div>
         <div class="animation-color-legend" aria-label="Fault 動畫階段顏色圖例">
@@ -139,8 +140,9 @@
     </section>
   </main>
   <footer><span><span data-profile-name>STT-MRAM</span> Fault Simulator</span><span>Descriptor-driven · browser-only · no localhost required</span></footer>
-  <script src="fault-engine.js?v=2.39.0"></script>
-  <script src="memory-profiles.js?v=2.39.0"></script>
-  <script src="fault-simulator.js?v=2.39.0"></script>
+  <script src="fault-engine.js?v=2.40.0"></script>
+  <script src="memory-profiles.js?v=2.40.0"></script>
+  <script src="wom-view.js?v=2.40.0"></script>
+  <script src="fault-simulator.js?v=2.40.0"></script>
 </body>
 </html>

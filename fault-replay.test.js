@@ -3,7 +3,7 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const source=fs.readFileSync(require.resolve("./fault-simulator.js"),"utf8");
 // Exercise the real replay builder without starting the browser/worker UI.
-const {build,buildMemory}=new Function(source.slice(source.indexOf("const replayBit="),source.indexOf("function stopFaultReplay"))+";return {build:buildFaultReplay,buildMemory:buildMarchMemoryReplay};")();
+const {build,buildMemory}=new Function("FaultEngine",source.slice(source.indexOf("const replayBit="),source.indexOf("function stopFaultReplay"))+";return {build:buildFaultReplay,buildMemory:buildMarchMemoryReplay};")(require("./fault-engine.js"));
 const sequence=[
   {direction:"up",operations:[{kind:"w",pattern:"0"},{kind:"r",pattern:"0"}]},
   {direction:"down",operations:[{kind:"w",pattern:"1"},{kind:"r",pattern:"1"}]}
