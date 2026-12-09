@@ -1,0 +1,13 @@
+# User-specified fault descriptor baseline, v2.41.0
+
+STT-MRAM's default descriptor table now follows the user's supplied tables (2026-12-09). SRAM's existing baseline remains independent. Both the BIST builder and browser simulator resolve defaults through FaultEngine.profileOverrides. Default STT descriptors use the same flag-based RAMSES evaluator as custom descriptors; their Present State is executable, not just a label.
+
+STATE := 0 / 1 / X constrains VTM immediately before AGR; coupling triggers UTR/DTR additionally constrain AGR's transition. Explicit STATE := AGR=0, VTM=1 is also supported. Omitted STATE in an existing custom descriptor means X for backward compatibility. This differs from the existing +PRE predecessor-operation flag. R0*4 and R0x4 both mean four consecutive reads in one March element. SAME(R0) observes on the activation operation; NEXT(R0) means a later victim access, not necessarily the immediately following operation. Repetition in VTM/RCV is rejected rather than silently ignored.
+
+SAF, TF, AF, CFwd, WDF, IRF, dIRF, RTF, TRDF, TWF and SWF use the supplied AGR/VTM/RCV values. Approved corrections: RDF1 STATE=1; WDF and DRDF SPT=@; retention IDs RTF0/RTF1; RDF/IRF SAME read, DRDF NEXT read. The exact supplied RTF1 RCV=W0 is retained. RCV is checked on victim accesses strictly after activation, so a triggering write cannot cancel itself. A matched RCV clears pending activation and repetition progress.
+
+TRDF/TWF remain N/A without an occurrence model even if their descriptor text is edited. RTF is N/A in a sequence lacking explicit idle; SWF is N/A without short-pulse write. These rows do not enter the coverage denominator. Idle/pulse flags are abstract conditions, not a calibrated physical timing model. Recovery flags describe masking of an instance's effect, not repair of a permanent defect.
+
+Custom overrides are retained and take precedence; use Restore Default in the editor to opt back into this baseline. Stored older Custom March algorithms are not declared reverified until simulation is run again. SPT-defined descriptors are not silently remapped to all intra-word bit pairs: the separate intra-word report is N/A for the new default # coupling descriptor. This changes scope reporting, not an assertion of zero intra-word detection.
+
+Verification at 256x32 with nine executable STT models, no custom overrides: the previously verified Custom 18N still detects 212608/212608 instances. This is detection coverage of the chosen descriptor set, not diagnostic distinguishability or proof of global optimality. Identical observed symptoms may detect separate modeled instances. See the simulator results for per-model values.

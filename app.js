@@ -13,7 +13,7 @@ let synthesisResult = null, customMarch = null;
 try{customMarch=MemoryProfiles.read("custom-march",bistProfile)||null}catch{customMarch=null}
 let browserDescriptorOverrides={};try{browserDescriptorOverrides=JSON.parse(localStorage.getItem(bistDescriptorKey))||{}}catch{browserDescriptorOverrides={}}
 let bistBrowserPriority=moveConditionalFaultsLast([...bistProfileConfig.faults]),bistBrowserSelected=new Set(bistProfileConfig.defaults),bistBrowserRequestId=0;
-const bistBrowserPending=new Map(),bistBrowserWorker=new Worker("fault-worker.js?v=2.40.1");
+const bistBrowserPending=new Map(),bistBrowserWorker=new Worker("fault-worker.js?v=2.41.0");
 bistBrowserWorker.onmessage=({data})=>{const pending=bistBrowserPending.get(data.id);if(!pending)return;if(data.event==="progress")return;bistBrowserPending.delete(data.id);data.ok?pending.resolve(data.result):pending.reject(new Error(data.error))};
 bistBrowserWorker.onerror=error=>setBistBrowserStatus(`Worker 錯誤：${error.message}`,"error");
 function callBistBrowserWorker(type,payload){return new Promise((resolve,reject)=>{const id=++bistBrowserRequestId;bistBrowserPending.set(id,{resolve,reject});bistBrowserWorker.postMessage({id,type,payload:{...payload,profile:bistProfile}})})}

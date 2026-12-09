@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="在瀏覽器內使用 TAGS 搜尋 March test 並計算 STT-MRAM fault coverage。">
   <title>Memory Fault Simulator</title>
-  <link rel="stylesheet" href="styles.css?v=2.40.1">
+  <link rel="stylesheet" href="styles.css?v=2.41.0">
 </head>
 <body class="simulator-page">
   <header class="topbar">
     <a class="brand" href="index.html"><span class="brand-mark">M</span><div><strong><span data-profile-name>STT-MRAM</span> BIST</strong><small>Fault Simulator</small></div></a>
     <nav class="site-nav" aria-label="主要功能"><a href="index.html">BIST Builder</a><a class="active" href="fault-simulator.html">Fault Simulator</a></nav>
-    <div class="status"><span class="dot"></span> Browser Worker <span class="version">v2.40.1</span></div>
+    <div class="status"><span class="dot"></span> Browser Worker <span class="version">v2.41.0</span></div>
   </header>
 
   <main class="sim-main">
@@ -33,9 +33,9 @@
         <div id="faultPriorityList" class="priority-list"></div>
         <section id="descriptorEditor" class="descriptor-source-editor" hidden>
           <header><div><small>RAMSES FAULT DESCRIPTOR</small><h3 id="descriptorEditorTitle">Fault descriptor</h3></div><button id="descriptorCloseBtn" type="button" aria-label="關閉 descriptor 編輯器">關閉</button></header>
-          <p>每個 <code>#</code> 區塊是一個 variant。AGR 為激發條件、SPT 為位置（<code>@</code> 本 cell、<code>*</code> 同 word 相鄰 bit、<code>#</code> 相鄰 address）、VTM 為觀察條件、RCV 為遮蔽或恢復條件。</p>
+          <p>每個 <code>#</code> 區塊是一個 variant。STATE 為 AGR 執行前的 Present State（0／1 預設指 VTM，X 不限制，可寫 AGR=0, VTM=1）。AGR 為激發條件、SPT 為位置（<code>@</code> 本 cell、<code>*</code> 同 word 相鄰 bit、<code>#</code> 相鄰 address）、VTM 為觀察條件、RCV 為遮蔽或恢復條件，只作用於激發之後的操作。既有自訂 descriptor 保留優先權，按「還原內建」才改用新預設表格。STATE 與 +PRE（要求前驅操作）不同。</p>
           <textarea id="descriptorSource" spellcheck="false" aria-label="RAMSES fault descriptor source"></textarea>
-          <div class="descriptor-syntax"><span>Flags</span><code>R0 R1 W0 W1 UTR DTR NW0 NW1 WS0 WS1 IDLE0 IDLE1</code><span>Timing</span><code>SAME(R0) · NEXT(R0)</code><span>Dynamic</span><code>R0x4 · UTR+PRE</code></div>
+          <div class="descriptor-syntax"><span>Present State</span><code>STATE := 0 / 1 / X</code><span>Flags</span><code>R0 R1 W0 W1 UTR DTR NW0 NW1 WS0 WS1 IDLE0 IDLE1</code><span>Timing</span><code>SAME(R0) · NEXT(R0)</code><span>Dynamic</span><code>R0*4 / R0x4 · UTR+PRE</code></div>
           <footer><span id="descriptorEditorStatus"></span><div><button id="descriptorResetBtn" type="button">還原內建</button><button id="descriptorSaveBtn" class="accent" type="button">驗證並儲存</button></div></footer>
         </section>
       </section>
@@ -131,7 +131,7 @@
           </div>
           <aside class="animation-descriptor">
             <div class="descriptor-state"><small>DESCRIPTOR STATE</small><strong id="animationState" data-state="inactive">INACTIVE</strong><div><span id="animationProgressBar"></span></div></div>
-            <dl><div><dt>AGR</dt><dd id="animationAgrCondition">—</dd></div><div><dt>SPT</dt><dd id="animationSpt">—</dd></div><div><dt>VTM</dt><dd id="animationVtmCondition">—</dd></div><div><dt>RCV</dt><dd id="animationRcvCondition">—</dd></div></dl>
+            <dl><div><dt>Present State</dt><dd id="animationPresentState">—</dd></div><div><dt>AGR</dt><dd id="animationAgrCondition">—</dd></div><div><dt>SPT</dt><dd id="animationSpt">—</dd></div><div><dt>VTM</dt><dd id="animationVtmCondition">—</dd></div><div><dt>RCV</dt><dd id="animationRcvCondition">—</dd></div></dl>
             <p id="animationMessage">尚未開始。</p>
             <div id="animationReadout" class="animation-readout" hidden><span>Expected <b id="animationExpected">—</b></span><span>Faulty <b id="animationFaulty">—</b></span></div>
           </aside>
@@ -140,9 +140,9 @@
     </section>
   </main>
   <footer><span><span data-profile-name>STT-MRAM</span> Fault Simulator</span><span>Descriptor-driven · browser-only · no localhost required</span></footer>
-  <script src="fault-engine.js?v=2.40.1"></script>
-  <script src="memory-profiles.js?v=2.40.1"></script>
-  <script src="wom-view.js?v=2.40.1"></script>
-  <script src="fault-simulator.js?v=2.40.1"></script>
+  <script src="fault-engine.js?v=2.41.0"></script>
+  <script src="memory-profiles.js?v=2.41.0"></script>
+  <script src="wom-view.js?v=2.41.0"></script>
+  <script src="fault-simulator.js?v=2.41.0"></script>
 </body>
 </html>

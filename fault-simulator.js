@@ -5,7 +5,7 @@ const profileConfig=FaultEngine.memoryProfiles[simulationProfile];
 const settingsKey=MemoryProfiles.key("simulator-settings",simulationProfile);
 let priority=moveConditionalFaultsLast([...profileConfig.faults]),selected=new Set(profileConfig.defaults),synthesis=null,chosen=null,requestId=0;
 const pending=new Map();
-const worker=new Worker("fault-worker.js?v=2.40.1");
+const worker=new Worker("fault-worker.js?v=2.41.0");
 worker.onmessage=({data})=>{const p=pending.get(data.id);if(!p)return;if(data.event==="progress"){p.onProgress?.(data.progress);return}pending.delete(data.id);data.ok?p.resolve(data.result):p.reject(new Error(data.error))};
 worker.onerror=error=>setStatus(`Worker 錯誤：${error.message}`,"error");
 function callWorker(type,payload,onProgress){return new Promise((resolve,reject)=>{const id=++requestId;pending.set(id,{resolve,reject,onProgress});worker.postMessage({id,type,payload:{...payload,profile:typeof simulationProfile==="undefined"?undefined:simulationProfile}})})}
@@ -59,16 +59,7 @@ const descriptorTemplates={
   TWF:`# TWF0to1\nAGR := UTR\nSPT := @\nVTM := R1\nRCV := W0\n\n# TWF1to0\nAGR := DTR\nSPT := @\nVTM := R0\nRCV := W1`,
   SWF:`# SWF0to1\nAGR := WS1\nSPT := @\nVTM := R1\nRCV := W0\n\n# SWF1to0\nAGR := WS0\nSPT := @\nVTM := R0\nRCV := W1`
 };
-function parseDescriptorCondition(token,lineNumber){
-  let value=token.trim().toUpperCase();if(!value||value==="-")return null;
-  let timing="any";const timed=value.match(/^(NEXT|SAME)\((.+)\)$/);if(timed){timing=timed[1].toLowerCase();value=timed[2].trim()}
-  const predecessor=value.endsWith("+PRE");if(predecessor)value=value.slice(0,-4);
-  let repeat=1;const repeated=value.match(/^(R[01])X(\d+)$/);if(repeated){value=repeated[1];repeat=Number(repeated[2])}
-  const allowed=["R0","R1","W0","W1","WS0","WS1","UTR","DTR","NW0","NW1","IDLE0","IDLE1","*"];
-  if(!allowed.includes(value))throw new Error(`第 ${lineNumber} 行：不支援的 operation flag「${token.trim()}」`);
-  if(!Number.isInteger(repeat)||repeat<1||repeat>100)throw new Error(`第 ${lineNumber} 行：repeat 必須為 1–100`);
-  return {flag:value,repeat,predecessor,timing};
-}
+const parseDescriptorCondition=FaultEngine.parseDescriptorCondition;
 // Update locations only, backing up custom descriptors before migrating them.
 for(const id of ["CFwd","CFst","CFid","CFin"]){
   descriptorTemplates[id]=descriptorTemplates[id].replace(/SPT := \*/g,"SPT := #");
@@ -82,18 +73,14 @@ for(const id of ["CFwd","CFst","CFid","CFin"]){
     localStorage.setItem(descriptorStorageKey,JSON.stringify(descriptorOverrides));
   }
 }
-function parseDescriptorSource(source){
-  const variants=[];let current=null;
-  source.split(/\r?\n/).forEach((raw,index)=>{const line=raw.replace(/\/\*.*?\*\//g,"").trim();if(!line)return;if(line.startsWith("#")){if(current)variants.push(current);const id=line.slice(1).trim();if(!id)throw new Error(`第 ${index+1} 行：# 後面需要 variant 名稱`);current={id,fields:{}};return}if(!current)throw new Error(`第 ${index+1} 行：請先用 # 建立 variant`);const match=line.match(/^(AGR|SPT|VTM|RCV)\s*:=\s*(.+)$/i);if(!match)throw new Error(`第 ${index+1} 行：格式必須是 AGR／SPT／VTM／RCV := value`);current.fields[match[1].toUpperCase()]={value:match[2].trim(),line:index+1}});if(current)variants.push(current);
-  if(!variants.length)throw new Error("至少需要一個 # variant");
-  return variants.map(block=>{for(const field of ["AGR","SPT","VTM","RCV"])if(!block.fields[field])throw new Error(`${block.id} 缺少 ${field}`);const suspect=block.fields.SPT.value;if(!["@","*","#"].includes(suspect))throw new Error(`${block.id}：SPT 只能是 @、* 或 #`);const conditions=field=>block.fields[field].value.split(",").map(token=>parseDescriptorCondition(token,block.fields[field].line)).filter(Boolean);const agr=conditions("AGR"),vtm=conditions("VTM"),rcv=conditions("RCV");if(!agr.length||!vtm.length)throw new Error(`${block.id}：AGR 與 VTM 不可為空`);return {id:block.id,suspect,agr,vtm,rcv}});
-}
+const parseDescriptorSource=FaultEngine.parseDescriptorSource;
+for(const id of Object.keys(descriptorTemplates)){const source=FaultEngine.descriptorSource(simulationProfile,id);if(source)descriptorTemplates[id]=source}
 function descriptorOverridesPayload(){return FaultEngine.profileOverrides(simulationProfile,descriptorOverrides)}
 function activeDescriptor(id){const base=descriptors.find(descriptor=>descriptor.id===id),overrides=descriptorOverridesPayload();return overrides[id]?{...base,...overrides[id]}:base}
 function invalidateResults(){WomView.render($("simWomReport"),null);synthesis=null;chosen=null;$("coverageOverall").innerHTML="<strong>—</strong><small>尚未計算</small>";$("coverageFoot").innerHTML="";$("searchProgress").hidden=true;$("candidateList").innerHTML="";$("selectedSequence").innerHTML='<p class="empty-state">Descriptor 已變更，請重新執行分析。</p>';$("faultChartGrid").innerHTML='<p class="empty-state">Descriptor 已變更，請重新計算 coverage。</p>';$("simulateBtn").disabled=true;$("useBuilderBtn").disabled=true;resetFaultReplay()}
-function openDescriptorEditor(id){if(simulationProfile==="sram"&&id==="CFst"){setStatus("CFst 為持續 state-coupling 模型，目前文字語法無法等價表達，保留內建模型。","ready");return}editingDescriptorId=id;const descriptor=activeDescriptor(id);$("descriptorEditorTitle").textContent=`${id} · ${descriptor.name}`;$("descriptorSource").value=descriptorOverrides[id]?.sourceText||descriptorTemplates[id]||"";$("descriptorEditor").hidden=false;$("descriptorEditorStatus").textContent=descriptorOverrides[id]?"目前使用自訂 RAMSES descriptor":"目前使用內建 physical fault model；儲存後改用此 RAMSES descriptor";$("descriptorEditor").scrollIntoView({behavior:"smooth",block:"nearest"})}
-function saveDescriptorEditor(){try{const sourceText=$("descriptorSource").value.trim(),ramsesVariants=parseDescriptorSource(sourceText),base=descriptors.find(descriptor=>descriptor.id===editingDescriptorId);descriptorOverrides[editingDescriptorId]={name:base.name,description:base.description,category:base.category,supported:true,sourceText,ramsesVariants};localStorage.setItem(descriptorStorageKey,JSON.stringify(descriptorOverrides));$("descriptorEditorStatus").textContent=`已儲存 ${ramsesVariants.length} 個 variant；下次搜尋會使用新定義`;invalidateResults();renderPriority();updateAutoLimit()}catch(error){$("descriptorEditorStatus").textContent=error.message}}
-function resetDescriptorEditor(){if(!editingDescriptorId)return;delete descriptorOverrides[editingDescriptorId];localStorage.setItem(descriptorStorageKey,JSON.stringify(descriptorOverrides));$("descriptorSource").value=descriptorTemplates[editingDescriptorId]||"";$("descriptorEditorStatus").textContent="已還原內建 physical fault model";invalidateResults();renderPriority();updateAutoLimit()}
+function openDescriptorEditor(id){if(simulationProfile==="sram"&&id==="CFst"){setStatus("CFst 為持續 state-coupling 模型，目前文字語法無法等價表達，保留內建模型。","ready");return}editingDescriptorId=id;const descriptor=activeDescriptor(id);$("descriptorEditorTitle").textContent=`${id} · ${descriptor.name}`;$("descriptorSource").value=descriptorOverrides[id]?.sourceText||descriptorTemplates[id]||"";$("descriptorEditor").hidden=false;$("descriptorEditorStatus").textContent=descriptorOverrides[id]?"目前使用自訂 RAMSES descriptor":"目前使用預設 descriptor；STATE 在 AGR 前檢查，儲存後使用自訂版本";$("descriptorEditor").scrollIntoView({behavior:"smooth",block:"nearest"})}
+function saveDescriptorEditor(){try{const sourceText=$("descriptorSource").value.trim(),ramsesVariants=parseDescriptorSource(sourceText),base=descriptors.find(descriptor=>descriptor.id===editingDescriptorId);descriptorOverrides[editingDescriptorId]={name:base.name,description:base.description,category:base.category,supported:base.supported,sourceText,ramsesVariants};localStorage.setItem(descriptorStorageKey,JSON.stringify(descriptorOverrides));$("descriptorEditorStatus").textContent=`已儲存 ${ramsesVariants.length} 個 variant；下次搜尋會使用新定義`;invalidateResults();renderPriority();updateAutoLimit()}catch(error){$("descriptorEditorStatus").textContent=error.message}}
+function resetDescriptorEditor(){if(!editingDescriptorId)return;delete descriptorOverrides[editingDescriptorId];localStorage.setItem(descriptorStorageKey,JSON.stringify(descriptorOverrides));$("descriptorSource").value=descriptorTemplates[editingDescriptorId]||"";$("descriptorEditorStatus").textContent="已還原此模式的預設 descriptor";invalidateResults();renderPriority();updateAutoLimit()}
 const marchElement=(direction,operations)=>({direction,operations:operations.map(([kind,pattern])=>({kind,pattern}))});
 const fixedAlgorithms=[
   {id:"Wom26",name:"WOM March 26N",sequence:[marchElement("up",[["w","00"]]),marchElement("up",[["r","00"],["w","11"],["r","11"]]),marchElement("down",[["r","11"],["w","00"],["r","00"]]),marchElement("down",[["r","00"],["w","11"],["r","11"]]),marchElement("down",[["r","11"],["w","00"]]),marchElement("up",[["r","00"]]),marchElement("up",[["r","00"],["w","01"],["r","01"]]),marchElement("up",[["r","01"],["w","10"],["r","10"]]),marchElement("down",[["r","10"],["w","01"],["r","01"]]),marchElement("down",[["r","01"],["w","11"],["r","11"]]),marchElement("up",[["r","11"]])]},
@@ -279,6 +266,7 @@ function replaySetupReady(conditions,state){
 }
 function replayVariantsFor(id){
   if(descriptorOverrides[id]?.ramsesVariants)return descriptorOverrides[id].ramsesVariants;
+  const active=activeDescriptor(id);if(active?.ramsesVariants)return active.ramsesVariants;
   const source=descriptorTemplates[id];
   if(!source)return [];
   try{return parseDescriptorSource(source)}catch{return []}
@@ -319,7 +307,7 @@ function buildFaultReplay(variant,elements,sharedAddresses=null){
   const locationFor=role=>{const actual=role==="AGR"&&layout.agrRole==="VTM"?positions.VTM:positions[role];return `A${actual[0]} / B${actual[1]}`};
   const frames=[];let pending=false,detected=false,killed=false,maxProgress=0,vtmAccessStep=0,activatedAtVtmStep=-1;
   const firstNeed=Math.max(...(variant.agr||[]).map(condition=>Number(condition.repeat||1)),1);
-  const initialStatus=replayStatus({detected:false,killed:false,pending:false,maxProgress:0,need:firstNeed,setup:replaySetupReady(variant.agr||[],stateFor("AGR"))});
+  const initialStatus=replayStatus({detected:false,killed:false,pending:false,maxProgress:0,need:firstNeed,setup:FaultEngine.descriptorPresentMatches(variant,states,layout.agrRole)&&replaySetupReady(variant.agr||[],stateFor("AGR"))});
   frames.push({elementIndex:0,operationIndex:-1,operation:"準備",address:"Representative instance",agrValue:stateFor("AGR"),vtmValue:stateFor("VTM"),agrChange:"初始狀態",vtmChange:"初始狀態",activeRoles:[],relationTriggered:false,message:"從代表性 fault instance 的初始狀態開始。",status:initialStatus,expected:null,faulty:null});
   for(let ei=0;ei<elements.length;ei++){
     const runs=new Map(),element=elements[ei],ordered=element.direction==="down"?[...addresses].reverse():addresses;
@@ -329,18 +317,18 @@ function buildFaultReplay(variant,elements,sharedAddresses=null){
       for(const role of local){const value=replayBit(pattern,positions[role][1]),after=(kind==="w"||kind==="ws")?value:before[role];ctx[role]={before:before[role],value,after}}
       let activatedNow=false,matchedAgr="",recoveredNow=false,detectedNow=false,matchedVtm="";
       if(!pending&&local.includes(layout.agrRole))for(let ci=0;ci<(variant.agr||[]).length;ci++){
-        const condition=variant.agr[ci],c=ctx[layout.agrRole],matched=replayConditionMatches(condition,kind,c.value,c.before,c.after,oi>0),run=matched?(runs.get(ci)||0)+1:0,need=Math.max(1,Number(condition.repeat||1));
+        const condition=variant.agr[ci],c=ctx[layout.agrRole],matched=FaultEngine.descriptorPresentMatches(variant,before,layout.agrRole)&&replayConditionMatches(condition,kind,c.value,c.before,c.after,oi>0),run=matched?(runs.get(ci)||0)+1:0,need=Math.max(1,Number(condition.repeat||1));
         runs.set(ci,run);if(matched){matchedAgr=replayConditionText(condition);maxProgress=Math.max(maxProgress,Math.min(run,need))}if(matched&&run>=need){pending=true;activatedNow=true;activatedAtVtmStep=vtmAccessStep}
       }
       if(pending&&local.includes("VTM")){
         const c=ctx.VTM,matches=conditions=>(conditions||[]).find(condition=>{const timing=condition.timing||"any",timingMatches=timing==="next"?vtmAccessStep>activatedAtVtmStep:timing==="same"?vtmAccessStep===activatedAtVtmStep:true;return timingMatches&&replayConditionMatches(condition,kind,c.value,c.before,c.after,oi>0)});
-        const rcvMatch=matches(variant.rcv);
-        if(rcvMatch){pending=false;killed=true;recoveredNow=true;matchedVtm=replayConditionText(rcvMatch)}
+        const rcvMatch=vtmAccessStep>activatedAtVtmStep?matches(variant.rcv):null;
+        if(rcvMatch){runs.clear();pending=false;killed=true;recoveredNow=true;matchedVtm=replayConditionText(rcvMatch)}
         else{const vtmMatch=matches(variant.vtm);if(vtmMatch){detected=true;detectedNow=true;matchedVtm=replayConditionText(vtmMatch)}}
       }
       if(kind==="w"||kind==="ws")for(const role of local)states[role]=ctx[role].after;
       const agrActual=layout.agrRole,agrTouched=local.includes(agrActual),vtmTouched=local.includes("VTM"),agrBefore=before[agrActual],agrAfter=states[agrActual],vtmBefore=before.VTM,vtmAfter=states.VTM;
-      const setup=replaySetupReady(variant.agr||[],stateFor("AGR")),status=replayStatus({detected,killed:recoveredNow,pending,maxProgress,need:firstNeed,setup});
+      const setup=FaultEngine.descriptorPresentMatches(variant,states,layout.agrRole)&&replaySetupReady(variant.agr||[],stateFor("AGR")),status=replayStatus({detected,killed:recoveredNow,pending,maxProgress,need:firstNeed,setup});
       let message=`執行 ${kind}${pattern}，目前沒有符合 AGR／VTM 條件。`;
       if(!local.length)message=`正在存取 A${address}；這個代表 instance 未被存取，保持原值。`;
       if(matchedAgr&&!activatedNow)message=`${matchedAgr} 已累積，等待完成 ${firstNeed} 次連續條件。`;
@@ -421,7 +409,7 @@ function buildSelectedReplay(){
   faultOverviewReplays[$("animationFault").value]=built;
   $("animationEmpty").hidden=true;$("animationStage").hidden=false;
   renderReplayFaultGrid(priority.filter(id=>selected.has(id)&&replayVariantsFor(id).length));
-  $("animationAgrCondition").textContent=replayConditionsText(variant.agr);$("animationSpt").textContent=variant.suspect;$("animationVtmCondition").textContent=replayConditionsText(variant.vtm);$("animationRcvCondition").textContent=replayConditionsText(variant.rcv);
+  $("animationPresentState").textContent=Object.entries(variant.presentState||{}).map(([r,v])=>`${r}=${v}`).join(", ")||"X";$("animationAgrCondition").textContent=replayConditionsText(variant.agr);$("animationSpt").textContent=variant.suspect;$("animationVtmCondition").textContent=replayConditionsText(variant.vtm);$("animationRcvCondition").textContent=replayConditionsText(variant.rcv);
   $("animationRelation").querySelector("span").textContent=built.layout.relation;$("animationAgrLocation").textContent=built.locationFor("AGR");$("animationVtmLocation").textContent=built.locationFor("VTM");
   renderFullMarchSequence(replayElements);
   renderFaultReplayFrame();

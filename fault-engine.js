@@ -81,6 +81,54 @@
     result.CFst.variants=[0,1].flatMap(a=>[0,1].map(v=>({id:`CFst_A${a}_F${v}`,stateCoupling:{aggressorState:a,forcedValue:v},trigger:{target:"AGR",operation:"state",state:a},effect:{target:"VTM",state:`force${v}`}})));
     return result;
   }
+
+  // User-specified descriptors, 2026-12-09. STATE is checked before AGR on VTM.
+  // SAME/NEXT distinguish an immediate read fault from deceptive destruction.
+  const userRows={
+    SAF:[["SA0","X","W1","@","R1","W0"],["SA1","X","W0","@","R0","W1"]],
+    TF:[["TF0to1","0","W1","@","R1","W0"],["TF1to0","1","W0","@","R0","W1"]],
+    RDF:[["RDF0","0","R0","@","SAME(R0)","W1"],["RDF1","1","R1","@","SAME(R1)","W0"]],
+    AF:[["AF_ALIAS_W0","1","W0","#","R1","W1"],["AF_ALIAS_W1","0","W1","#","R0","W0"]],
+    CFwd:[...["UTR","DTR"].flatMap(t=>[0,1].map(v=>[`CFwd_${t}_V${v}`,String(v),t,"#",`R${v}`,`W${v}`]))],
+    WDF:[["WDF0","0","W0","@","R0","W1"],["WDF1","1","W1","@","R1","W0"]],
+    IRF:[["IRF0","0","R0","@","SAME(R0)","W1"],["IRF1","1","R1","@","SAME(R1)","W0"]],
+    DRF:[["DRF0","0","R0","@","NEXT(R0)","W1"],["DRF1","1","R1","@","NEXT(R1)","W0"]],
+    dIRF:[["dIRF0","0","R0*4","@","SAME(R0)","W0"],["dIRF1","1","R1*4","@","SAME(R1)","W1"]],
+    RTF:[["RTF0","0","IDLE0","@","R0","W0"],["RTF1","1","IDLE1","@","R1","W0"]],
+    TRDF:[["TRDF0","0","R0","@","R0","W0, W1"],["TRDF1","1","R1","@","R1","W0, W1"]],
+    TWF:[["TWF0to1","0","W1","@","R1","W1"],["TWF1to0","1","W0","@","R0","W0"]],
+    SWF:[["SWF0to1","0","WS1","@","R1","W1"],["SWF1to0","1","WS0","@","R0","W0"]]
+  };
+  function descriptorSource(profile,id){
+    if(profile!=="sttmram"||!userRows[id])return null;
+    return userRows[id].map(([name,state,agr,suspect,vtm,rcv])=>`# ${name}\nSTATE := ${state}\nAGR := ${agr}\nSPT := ${suspect}\nVTM := ${vtm}\nRCV := ${rcv}`).join("\n\n");
+  }
+  function parseDescriptorCondition(token,line=0){
+    let value=token.trim().toUpperCase();if(!value||value==="-")return null;
+    let timing="any";const timed=value.match(/^(NEXT|SAME)\((.+)\)$/);if(timed){timing=timed[1].toLowerCase();value=timed[2].trim()}
+    const predecessor=value.endsWith("+PRE");if(predecessor)value=value.slice(0,-4);
+    let repeat=1;const repeated=value.match(/^(R[01])(?:X|\*)(\d+)$/);if(repeated){value=repeated[1];repeat=Number(repeated[2])}
+    if(!["R0","R1","W0","W1","WS0","WS1","UTR","DTR","NW0","NW1","IDLE0","IDLE1","*"].includes(value))throw new Error(`第 ${line} 行：不支援 ${token}`);
+    if(!Number.isInteger(repeat)||repeat<1||repeat>100)throw new Error(`第 ${line} 行：repeat 必須為 1–100`);
+    return {flag:value,repeat,predecessor,timing};
+  }
+  function parseDescriptorSource(source){
+    const blocks=[];let block=null;
+    source.split(/\r?\n/).forEach((raw,i)=>{const line=raw.replace(/\/\*.*?\*\//g,"").trim();if(!line)return;if(line.startsWith("#")){if(block)blocks.push(block);const id=line.slice(1).trim();if(!id)throw new Error(`第 ${i+1} 行：需要 variant 名稱`);block={id,fields:{}};return}
+      const m=line.match(/^(STATE|AGR|SPT|VTM|RCV)\s*:=\s*(.+)$/i);if(!block||!m)throw new Error(`第 ${i+1} 行：格式為 STATE／AGR／SPT／VTM／RCV := value`);
+      const field=m[1].toUpperCase();if(block.fields[field])throw new Error(`第 ${i+1} 行：${field} 重複`);block.fields[field]={value:m[2].trim(),line:i+1};});if(block)blocks.push(block);
+    if(!blocks.length)throw new Error("至少需要一個 # variant");
+    return blocks.map(b=>{for(const f of ["AGR","SPT","VTM","RCV"])if(!b.fields[f])throw new Error(`${b.id} 缺少 ${f}`);
+      const suspect=b.fields.SPT.value;if(!["@","*","#"].includes(suspect))throw new Error(`${b.id}：SPT 只能是 @、*、#`);
+      const conditions=f=>b.fields[f].value.split(",").map(t=>parseDescriptorCondition(t,b.fields[f].line)).filter(Boolean);
+      const presentState={},state=b.fields.STATE?.value||"X";
+      if(/^[01X*]$/i.test(state)){if(/[01]/.test(state))presentState.VTM=Number(state)}else for(const part of state.split(",")){const m=part.trim().match(/^(AGR|VTM)\s*=\s*([01X*])$/i);if(!m)throw new Error(`${b.id}：STATE 使用 0、1、X 或 AGR=0, VTM=1`);if(/[01]/.test(m[2]))presentState[m[1].toUpperCase()]=Number(m[2])}
+      const agr=conditions("AGR"),vtm=conditions("VTM");if(!agr.length||!vtm.length)throw new Error(`${b.id}：AGR 與 VTM 不可空白`);
+      if(vtm.some(c=>c.repeat>1)||conditions("RCV").some(c=>c.repeat>1))throw new Error(`${b.id}：重複次數只支援 AGR，VTM／RCV 請拆成明確的時序條件`);
+      return {id:b.id,suspect,presentState,agr,vtm,rcv:conditions("RCV")};});
+  }
+  function descriptorPresentMatches(variant,states,agrRole){return Object.entries(variant.presentState||{}).every(([role,value])=>states[role==="AGR"?agrRole:role]===Number(value))}
+
   // Profiles describe the supported model set, not exclusive physical phenomena.
   const memoryProfiles={
     sttmram:{name:"STT-MRAM",faults:["SAF","TF","RDF","IRF","CFwd","dIRF","RTF","TRDF","TWF","SWF","WDF","DRF","AF"],defaults:["SAF","TF","RDF","IRF","CFwd","dIRF","RTF","TRDF","TWF","SWF"],note:"STT-MRAM 文獻模型；WDF／DRDF 為額外 fault-space 模型，AF 為周邊 write-alias 子模型。SWF 與 TF 可能重疊；dIRF 預設四次連讀是代表參數。",sources:[{title:"STT-MRAM Survey, §§IV–V",url:"https://arxiv.org/pdf/2001.05463"},{title:"STT-MRAM fault modeling framework",url:"https://doi.org/10.1109/TETC.2019.2960375"}]},
@@ -93,6 +141,7 @@
     overrides.RDF={...clone(byId.RDF),description:"Read 破壞 cell，該次 read 即回傳錯誤值。",variants:byId.RDF.variants.map(v=>({...clone(v),effect:{...clone(v.effect),timing:"before"}}))};
     overrides.DRF={...clone(byId.DRF),name:"Deceptive read destructive fault (DRDF)",description:"DRDF：讀出原值後破壞 cell；後續 read 才偵測到。內部相容 ID：DRF。"};
     if(profile==="sram")overrides.dIRF={...clone(byId.dIRF),description:"代表性兩次連讀 incorrect-read 模型；實際連讀次數依缺陷設定。",variants:byId.dIRF.variants.map(v=>({...clone(v),trigger:{...clone(v.trigger),repeat:2}}))};
+    if(profile==="sttmram")for(const id of config.faults){const source=descriptorSource(profile,id);if(source)overrides[id]={...clone(byId[id]),...overrides[id],descriptorSchema:"user-present-state/v1",sourceText:source,ramsesVariants:parseDescriptorSource(source)};}
     return Object.fromEntries(config.faults.map(id=>[id,{...clone(byId[id]),...overrides[id],...clone(custom[id]||{}),id}]));
   }
   function profileDescriptors(profile,custom={}){return Object.values(profileOverrides(profile,custom))}
@@ -175,12 +224,12 @@
     const overrides=profileOverrides(prepared.profile,request.descriptorOverrides);
     const coupling=Object.values(overrides).filter(d=>d.id!=="AF"&&d.roles?.includes("AGR")&&interWord.models.some(m=>m.id===d.id));
     const intraWordModels=coupling.map(descriptor=>{
-      if(descriptor.ramsesVariants)return {id:descriptor.id,status:"unsupported",reason:"自訂模型的位置由 SPT 定義；不自動改寫成 intra-word 模型。"};
+      if(descriptor.ramsesVariants)return {id:descriptor.id,status:"unsupported",reason:"此 descriptor 的位置由 SPT 定義；不自動改寫成 intra-word 模型。"};
       const depth=Number(request.memory.depth),width=algorithm.dataWidth,max=depth*width*(width-1)*descriptor.variants.length;
       return simulateDescriptor({...descriptor,description:"同一 word 所有有向 bit pair 的內建數位行為模型。",relation:"same_word_all"},depth,width,algorithm.elements,null,max);
     });
     const count=intraWordModels.reduce((n,m)=>n+(m.injected||0),0),detected=intraWordModels.reduce((n,m)=>n+(m.detected||0),0);
-    const intraWord={status:count?"complete":"not-applicable",injected:count,detected,coverage:count?detected/count*100:null,reason:count?undefined:"未選可執行 coupling 模型"};
+    const intraWord={status:count?"complete":"not-applicable",injected:count,detected,coverage:count?detected/count*100:null,reason:count?undefined:coupling.length?"所選 descriptor 使用 SPT 指定位置，未建立獨立 intra-word 模型。":"未選可執行 coupling 模型"};
     return {algorithm,interWord,intraWord,intraWordModels,scope:"inter-word 與 intra-word 分開報告；intra-word 為所選內建 coupling 行為在同 word 所有有向 bit pair 的數位模擬，非完整物理缺陷重現。"};
   }
   function wordMarch({sequence,dataWidth,mode="word",name="March"}){
@@ -339,18 +388,18 @@
         globalStep++;const operation=element.operations[oi],kind=operation.kind,pattern=String(operation.pattern||"0"),local=at[address],ctx={};if(local.includes(vtmRole))vtmAccessStep++;
         for(const role of local){const before=states[role],value=bit(pattern,roles[role][1]),after=(kind==="w"||kind==="ws")?value:before;ctx[role]={before,value,after}}
         if(!pending&&local.includes(agrRole))for(let ci=0;ci<(variant.agr||[]).length;ci++){
-          const condition=variant.agr[ci],c=ctx[agrRole],matched=ramsesConditionMatches(condition,kind,c.value,c.before,c.after,oi>0),run=matched?(agrRuns.get(ci)||0)+1:0,need=Math.max(1,Number(condition.repeat||1));
+          const condition=variant.agr[ci],c=ctx[agrRole],matched=descriptorPresentMatches(variant,states,agrRole)&&ramsesConditionMatches(condition,kind,c.value,c.before,c.after,oi>0),run=matched?(agrRuns.get(ci)||0)+1:0,need=Math.max(1,Number(condition.repeat||1));
           agrRuns.set(ci,run);maxProgress=Math.max(maxProgress,Math.min(run,need));if(matched&&run>=need){pending=true;activated=true;activatedAtVtmStep=vtmAccessStep}
         }
         if(pending&&local.includes(vtmRole)){
           const c=ctx[vtmRole],matches=conditions=>(conditions||[]).some(condition=>{const timing=condition.timing||"any",timingMatches=timing==="next"?vtmAccessStep>activatedAtVtmStep:timing==="same"?vtmAccessStep===activatedAtVtmStep:true;return timingMatches&&ramsesConditionMatches(condition,kind,c.value,c.before,c.after,oi>0)});
-          if(matches(variant.rcv)){pending=false;recovered=true}
+          if(vtmAccessStep>activatedAtVtmStep&&matches(variant.rcv)){pending=false;recovered=true;agrRuns=new Map()}
           else if(matches(variant.vtm))return {detected:true,activated:true,witness:{instance:`${variant.id} · ${Object.entries(roles).map(([role,location])=>`${role}=A${location[0]}/B${location[1]}`).join(", ")}`,element:`M${ei}`,operation_index:oi,global_projected_step:globalStep,address,bit:roles[vtmRole][1],role:vtmRole,operation:`${kind}${pattern}`,golden_output:bit(pattern,roles[vtmRole][1]),faulty_output:1-bit(pattern,roles[vtmRole][1])},descriptorState:{label:"DETECTED",rank:1000,progress:maxProgress,need:Math.max(...(variant.agr||[]).map(condition=>Number(condition.repeat||1)),1),killed:false}};
         }
         if(kind==="w"||kind==="ws")for(const role of local)states[role]=ctx[role].after;
       }
     }
-    const need=Math.max(...(variant.agr||[]).map(condition=>Number(condition.repeat||1)),1),setup=ramsesSetupReady(variant.agr||[],states[agrRole]);
+    const need=Math.max(...(variant.agr||[]).map(condition=>Number(condition.repeat||1)),1),setup=descriptorPresentMatches(variant,states,agrRole)&&ramsesSetupReady(variant.agr||[],states[agrRole]);
     const descriptorState=pending?{label:"ACTIVATED",rank:800,progress:maxProgress,need,killed:false}:maxProgress>0&&maxProgress<need?{label:"PROGRESS",rank:400+Math.round(maxProgress/need*300),progress:maxProgress,need,killed:false}:setup?{label:"SETUP",rank:200,progress:0,need,killed:false}:{label:recovered?"KILLED":"INACTIVE",rank:0,progress:0,need,killed:recovered};
     const terminalKey=JSON.stringify([states,pending,[...agrRuns].map(([index,run])=>[index,Math.min(run,Number(variant.agr[index].repeat||1))]),pending?Math.min(1,vtmAccessStep-activatedAtVtmStep):0]);
     return {detected:false,activated,witness:null,terminalKey,descriptorState};
@@ -367,9 +416,9 @@
     return result;
   }
   function simulateDescriptor(d,depth,width,elements,override,maxInstances,includeDescriptorStates=false){
-    if(d.ramsesVariants)return simulateRamsesDescriptor(d,depth,width,elements,maxInstances,includeDescriptorStates);
-    if(!d.supported)return {id:d.id,name:d.name,description:d.description,status:"unsupported",reason:d.unsupported_reason,injected:0,detected:0,undetected:0,coverage:null};
+    if(!d.supported||d.detection_mode==="stochastic")return {id:d.id,name:d.name,description:d.description,status:"unsupported",reason:d.unsupported_reason,injected:0,detected:0,undetected:0,coverage:null};
     if(d.required_operation&&!elements.some(element=>(element.operations||[]).some(operation=>operation.kind===d.required_operation)))return {id:d.id,name:d.name,description:d.description,status:"not-applicable",reason:d.not_applicable_reason||`需要 ${d.required_operation} operation。`,injected:0,activated:0,detected:0,undetected:0,coverage:null};
+    if(d.ramsesVariants)return simulateRamsesDescriptor(d,depth,width,elements,maxInstances,includeDescriptorStates);
     const relation=d.relation;
     const multiplicity=relation==="same_word_all"&&!includeDescriptorStates?depth:1;
     const maps=[...roleMaps(multiplicity>1?1:depth,width,relation)],total=maps.length*d.variants.length*multiplicity;
@@ -918,5 +967,5 @@
     const unavailable=candidate.unavailable.length?` · N/A：${candidate.unavailable.join("、")}`:"";
     return `${outcome} · ${candidate.usedN}N · 成本 ${candidate.estimatedCost}／address${unavailable}`;
   }
-  return {descriptors:clone(descriptors),sramFaults:[...sramFaults],sramBaselineOverrides,memoryProfiles:clone(memoryProfiles),profileDescriptors,profileOverrides,profileGroup,patternBit:bit,validateMarch,wom,wordMarch,simulateWom,searchWom,simulate,synthesize,searchMarch,parseCoverageTargets,searchStatus,analyze,optimize,countN,groupMarchElements};
+  return {descriptorSource,parseDescriptorSource,parseDescriptorCondition,descriptorPresentMatches,userDescriptorRows:clone(userRows),descriptors:clone(descriptors),sramFaults:[...sramFaults],sramBaselineOverrides,memoryProfiles:clone(memoryProfiles),profileDescriptors,profileOverrides,profileGroup,patternBit:bit,validateMarch,wom,wordMarch,simulateWom,searchWom,simulate,synthesize,searchMarch,parseCoverageTargets,searchStatus,analyze,optimize,countN,groupMarchElements};
 });
